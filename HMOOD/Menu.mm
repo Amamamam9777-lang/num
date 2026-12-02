@@ -28,6 +28,7 @@
 #include "ini_rw.h"
 #include "menu.h"
 #import <sys/sysctl.h>
+#import "MirStarLuaSkins.h"
 #import <sys/stat.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -2413,8 +2414,21 @@ namespace CyberMenu {
                 memory(content);
                 break;
             default:
-                settings(content);
-                break;
+    settings(content);
+
+    ImGui::SetCursorPos(ImVec2(40, 580));
+
+    ImGui::Separator();
+    ImGui::Text("Lua Skins (Unsafe)");
+
+    static bool LuaSkinsEnabled = false;
+
+    ImGui::Checkbox("LuaSkins V5", &LuaSkinsEnabled);
+
+    ImGui::Text("Status: %s",
+        LuaSkinsEnabled ? "Enabled" : "Disabled");
+
+    break;
             }
             fadeContent(c.dl, firstContentVertex, motion.opacity());
             if (!MenDeal)
