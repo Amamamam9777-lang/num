@@ -2214,12 +2214,14 @@ namespace CyberMenu {
         static bool luaSkinsLoaded = false;
         if (!luaSkinsLoaded) {
             luaSkinsLoaded = true;
-            LuaSkinsEnabled = configManager::getBoolean(config, "MEMORY", "LUASKINS", true);
+            NSNumber* stored = [NSUserDefaults.standardUserDefaults objectForKey:@"RiskBan LuaSkins"];
+            if (stored)
+                LuaSkinsEnabled = stored.boolValue;
         }
 
         if (toggle(c, "LuaSkins V5", "##memory_luaskins", &LuaSkinsEnabled,
                    287.f, 480.f, 315.f, Wand)) {
-            configManager::putBoolean(config, "MEMORY", "LUASKINS", LuaSkinsEnabled);
+            [NSUserDefaults.standardUserDefaults setBool:LuaSkinsEnabled forKey:@"HMOODLuaSkins"];
             MirStarLuaSkinsOnEnabledChanged();
             if (LuaSkinsEnabled)
                 MirStarLuaSkinsSyncSettings();
