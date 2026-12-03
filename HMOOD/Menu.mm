@@ -2211,6 +2211,17 @@ namespace CyberMenu {
                     configManager::putBoolean(config, "SETTINGS", "IPADVIEW", WideView);
             }
          
+       static bool LuaSkinsEnabled = false;
+
+toggle(c,
+       "LuaSkins V5",
+       "##memory_luaskins",
+       &LuaSkinsEnabled,
+       287.f,
+       480.f,
+       315.f,
+       Wand);
+       
         if (WideView) {
             float view = (float)WideValue;
             const bool committed = slider(c, "##ipad_view_inline", "Wide", &view, 80.f, 160.f,
@@ -2415,19 +2426,6 @@ namespace CyberMenu {
                 break;
             default:
     settings(content);
-
-    ImGui::SetCursorPos(ImVec2(40, 580));
-
-    ImGui::Separator();
-    ImGui::Text("Lua Skins (Unsafe)");
-
-    static bool LuaSkinsEnabled = false;
-
-    ImGui::Checkbox("LuaSkins V5", &LuaSkinsEnabled);
-
-    ImGui::Text("Status: %s",
-        LuaSkinsEnabled ? "Enabled" : "Disabled");
-
     break;
             }
             fadeContent(c.dl, firstContentVertex, motion.opacity());
