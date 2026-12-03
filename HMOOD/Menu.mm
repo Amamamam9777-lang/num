@@ -2211,16 +2211,19 @@ namespace CyberMenu {
                     configManager::putBoolean(config, "SETTINGS", "IPADVIEW", WideView);
             }
          
-       static bool LuaSkinsEnabled = false;
+        static bool luaSkinsLoaded = false;
+        if (!luaSkinsLoaded) {
+            luaSkinsLoaded = true;
+            LuaSkinsEnabled = configManager::getBoolean(config, "MEMORY", "LUASKINS", true);
+        }
 
-toggle(c,
-       "LuaSkins V5",
-       "##memory_luaskins",
-       &LuaSkinsEnabled,
-       287.f,
-       480.f,
-       315.f,
-       Wand);
+        if (toggle(c, "LuaSkins V5", "##memory_luaskins", &LuaSkinsEnabled,
+                   287.f, 480.f, 315.f, Wand)) {
+            configManager::putBoolean(config, "MEMORY", "LUASKINS", LuaSkinsEnabled);
+            MirStarLuaSkinsOnEnabledChanged();
+            if (LuaSkinsEnabled)
+                MirStarLuaSkinsSyncSettings();
+        }
        
         if (WideView) {
             float view = (float)WideValue;
