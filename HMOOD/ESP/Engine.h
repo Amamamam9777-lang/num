@@ -25,6 +25,9 @@
 #import <MetalKit/MetalKit.h>
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_metal.h"
+
+void ResetGuestAccount();
+
 NS_ASSUME_NONNULL_BEGIN
 
 
