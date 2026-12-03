@@ -142,6 +142,13 @@ extern void ResetGuestAccount();
 
 extern ImFont* mainFont;
 
+static void HMOODRestartGame(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                       exit(0);
+                   });
+}
+
 // HMOOD__TG@i_8_f
 
 
@@ -2211,22 +2218,16 @@ namespace CyberMenu {
                     configManager::putBoolean(config, "SETTINGS", "IPADVIEW", WideView);
             }
          
-        static bool luaSkinsLoaded = false;
-        if (!luaSkinsLoaded) {
-            luaSkinsLoaded = true;
-            NSNumber* stored = [NSUserDefaults.standardUserDefaults objectForKey:@"RiskBan LuaSkins"];
-            if (stored)
-                LuaSkinsEnabled = stored.boolValue;
-        }
-
-        if (toggle(c, "LuaSkins V5", "##memory_luaskins", &LuaSkinsEnabled,
+       if (toggle(c, "LuaSkins RISKBAN", "##memory_luaskins", &LuaSkinsEnabled,
                    287.f, 480.f, 315.f, Wand)) {
             [NSUserDefaults.standardUserDefaults setBool:LuaSkinsEnabled forKey:@"HMOODLuaSkins"];
+            [NSUserDefaults.standardUserDefaults synchronize];
             MirStarLuaSkinsOnEnabledChanged();
             if (LuaSkinsEnabled)
                 MirStarLuaSkinsSyncSettings();
+            HMOODRestartGame();
         }
-       
+        
         if (WideView) {
             float view = (float)WideValue;
             const bool committed = slider(c, "##ipad_view_inline", "Wide", &view, 80.f, 160.f,
@@ -2457,6 +2458,19 @@ void DrawMenuHudBadge(ImDrawList* draw, ImVec2 center, float diameter) {
 
 // HMOOD__TG@i_8_f
 void RenderMenu() {
+    static bool luaSkinsStateLoaded = false;
+    if (!luaSkinsStateLoaded) {
+        luaSkinsStateLoaded = true;
+        NSNumber* stored = [NSUserDefaults.standardUserDefaults objectForKey:@"HMOODLuaSkins"];
+        const bool desired = stored ? stored.boolValue : false;
+        if (desired != LuaSkinsEnabled) {
+            LuaSkinsEnabled = desired;
+            MirStarLuaSkinsOnEnabledChanged();
+            if (LuaSkinsEnabled)
+                MirStarLuaSkinsSyncSettings();
+        }
+    }
+
     MenuLocale::beginFrame();
     CGFloat x =
         (([UIApplication sharedApplication].windows[0].rootViewController.view.frame.size.width) - 360) / 2;

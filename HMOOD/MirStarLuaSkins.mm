@@ -73,9 +73,10 @@ void MirStarLuaSkinsGetPerfStats(int *outInjected, int *outShadowVt, uint32_t *o
 #include <mach/mach_time.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <CoreFoundation/CoreFoundation.h>
 // Weak default configuration (links cleanly standalone; automatically overridden
 // if your project defines strong globals with the same names elsewhere).
-__attribute__((weak)) bool LuaSkinsEnabled = true;
+__attribute__((weak)) bool LuaSkinsEnabled = false;
 __attribute__((weak)) bool LuaSkinsLobbyCosmetics = true;
 __attribute__((weak)) bool LuaSkinsKillCounter = false;
 __attribute__((weak)) bool LuaSkinsBanClub = false;
@@ -11391,6 +11392,14 @@ void MirStarLuaSkinsOnEnabledChanged(void) {
 static dispatch_source_t g_luaSkinsMaintenanceTimer = NULL;
 
 __attribute__((constructor)) static void MirStarLuaSkinsAutoStart(void) {
+    CFBooleanRef stored = (CFBooleanRef)CFPreferencesCopyAppValue(CFSTR("HMOODLuaSkins"),
+                                                                  kCFPreferencesCurrentApplication);
+    if (stored) {
+        if (CFGetTypeID(stored) == CFBooleanGetTypeID())
+            LuaSkinsEnabled = CFBooleanGetValue(stored);
+        CFRelease(stored);
+    }
+
     g_luaSkinsStart = CFAbsoluteTimeGetCurrent();
     dispatch_async(dispatch_get_main_queue(), ^{
         MirStarLuaSkinsStart();
