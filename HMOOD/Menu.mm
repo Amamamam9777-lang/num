@@ -367,8 +367,8 @@ void ApplyImGuiStyle() {
     c[ImGuiCol_ScrollbarBg] = ImVec4(0.f, 0.f, 0.f, 1.f);
     c[ImGuiCol_ScrollbarGrab] = ImVec4(.45f, .45f, .45f, 1.f);
     c[ImGuiCol_CheckMark] = ImVec4(1.f, 1.f, 1.f, 1.f);
-    c[ImGuiCol_SliderGrab] = ImVec4(.8f, .8f, .8f, 1.f);
-    c[ImGuiCol_SliderGrabActive] = ImVec4(1.f, 1.f, 1.f, 1.f);
+    c[ImGuiCol_SliderGrab] = ImVec4(1.f, 1.f, 1.f, 1.f);
+c[ImGuiCol_SliderGrabActive] = ImVec4(1.f, .12f, .18f, 1.f);
     c[ImGuiCol_Button] = ImVec4(.035f, .035f, .035f, 1.f);
     c[ImGuiCol_ButtonHovered] = ImVec4(.16f, .16f, .16f, 1.f);
     c[ImGuiCol_ButtonActive] = ImVec4(.25f, .25f, .25f, 1.f);
@@ -1381,7 +1381,8 @@ namespace CyberMenu {
         }
         bool committed = ImGui::IsItemDeactivatedAfterEdit();
         c.rect(tx, cy - 2.25f, tw, 4.5f, IM_COL32(41, 26, 33, 255), 3);
-        c.rect(tx, cy - 2.25f, tw * t, 4.5f, available ? Red : IM_COL32(13, 55, 115, 255), 3);
+        c.rect(tx, cy - 2.25f, tw * t, 4.5f,
+       available ? Red : IM_COL32(145, 145, 145, 255), 3);
         c.dl->AddCircleFilled(c.p(tx + tw * t, cy), 6.3f * c.scale, IM_COL32(237, 236, 239, 255), 20);
         c.dl->AddCircleFilled(c.p(tx + tw * t, cy), 3.2f * c.scale, Red, 16);
         return committed;
