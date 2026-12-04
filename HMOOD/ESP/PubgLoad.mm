@@ -38,6 +38,9 @@ float menuIconAlpha = .92f;
 @property(nonatomic, strong) UIButton* menuIconView;
 @property(nonatomic, strong) NSTimer* iconTimer;
 @property(nonatomic, strong) UITextField* licenseTextField;
+@property(nonatomic, strong) UIButton* licensePasteButton;
+@property(nonatomic, strong) UIView* licenseInputContainer;
+@property(nonatomic, weak) UIView* licenseInputHostView;
 @property(nonatomic, assign) CGPoint dragOrigin;
 @property(nonatomic, assign) BOOL dragging;
 @property(nonatomic, assign) CGSize previousWindowSize;
@@ -45,6 +48,7 @@ float menuIconAlpha = .92f;
 - (void)attachRenderer;
 - (void)refreshMenuIcon;
 - (void)dragMenuIcon:(UIPanGestureRecognizer*)gesture;
+- (void)pasteLicenseKey:(UIButton*)sender;
 @end
 
 @implementation ImGuiLoad
@@ -191,33 +195,90 @@ icon.accessibilityLabel = @"HMOOD VIP";
         dispatch_async(dispatch_get_main_queue(), ^{ [self setLicenseInputVisible:visible]; });
         return;
     }
+
     [self attachRenderer];
-    UIView *host = self.vna.view;
+    UIWindow *window = [self getKeyWindow];
+    UIView *host = window.rootViewController.view;
     if (!host) return;
-    if (!self.licenseTextField) {
+
+    // Keep the native controls above the Metal renderer. A UITextField placed
+    // inside MTKView can lose hit-testing when the renderer changes interaction state.
+    if (!self.licenseInputContainer || self.licenseInputHostView != host) {
+        [self.licenseInputContainer removeFromSuperview];
+
+        UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
+        container.backgroundColor = UIColor.clearColor;
+        container.userInteractionEnabled = YES;
+        container.clipsToBounds = NO;
+
         UITextField *field = [[UITextField alloc] initWithFrame:CGRectZero];
         field.borderStyle = UITextBorderStyleRoundedRect;
         field.backgroundColor = UIColor.whiteColor;
         field.textColor = UIColor.blackColor;
         field.tintColor = [UIColor colorWithRed:.75 green:.08 blue:.16 alpha:1];
-        field.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
-        field.placeholder = @"WOLF-XXXX-XXXX-XXXX";
+        field.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+        field.placeholder = @"Enter WOLF license key";
         field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
         field.spellCheckingType = UITextSpellCheckingTypeNo;
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
         field.returnKeyType = UIReturnKeyDone;
         field.keyboardType = UIKeyboardTypeASCIICapable;
-        field.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-        [host addSubview:field];
+        field.autoresizingMask = UIViewAutoresizingNone;
+        field.userInteractionEnabled = YES;
+        field.enabled = YES;
+        field.text = @"";
+
+        UIButton *paste = [UIButton buttonWithType:UIButtonTypeSystem];
+        paste.backgroundColor = [UIColor colorWithRed:.72 green:.05 blue:.13 alpha:1];
+        paste.layer.cornerRadius = 9.0;
+        paste.clipsToBounds = YES;
+        [paste setTitle:@"PASTE" forState:UIControlStateNormal];
+        [paste setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        paste.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        paste.accessibilityLabel = @"Paste license key from clipboard";
+        [paste addTarget:self action:@selector(pasteLicenseKey:) forControlEvents:UIControlEventTouchUpInside];
+
+        [container addSubview:field];
+        [container addSubview:paste];
+        [host addSubview:container];
+
+        self.licenseInputContainer = container;
         self.licenseTextField = field;
+        self.licensePasteButton = paste;
+        self.licenseInputHostView = host;
     }
-    CGFloat width = MIN(340.0, MAX(220.0, host.bounds.size.width - 48.0));
-    self.licenseTextField.frame = CGRectMake((host.bounds.size.width-width)*.5,
-                                              host.bounds.size.height*.5 + 2.0,
-                                              width, 42.0);
-    self.licenseTextField.hidden = !visible;
-    if (!visible && self.licenseTextField.isFirstResponder) [self.licenseTextField resignFirstResponder];
+
+    CGFloat totalWidth = MIN(390.0, MAX(260.0, host.bounds.size.width - 32.0));
+    CGFloat pasteWidth = 76.0;
+    CGFloat gap = 8.0;
+    CGFloat fieldWidth = totalWidth - pasteWidth - gap;
+    CGFloat height = 46.0;
+    CGFloat x = (host.bounds.size.width - totalWidth) * 0.5;
+    CGFloat y = host.bounds.size.height * 0.5 + 2.0;
+
+    self.licenseInputContainer.frame = CGRectMake(x, y, totalWidth, height);
+    self.licenseTextField.frame = CGRectMake(0, 0, fieldWidth, height);
+    self.licensePasteButton.frame = CGRectMake(fieldWidth + gap, 0, pasteWidth, height);
+    self.licenseInputContainer.hidden = !visible;
+
+    if (visible) {
+        [host bringSubviewToFront:self.licenseInputContainer];
+        self.licenseInputContainer.userInteractionEnabled = YES;
+        self.licenseTextField.userInteractionEnabled = YES;
+        self.licenseTextField.enabled = YES;
+    } else if (self.licenseTextField.isFirstResponder) {
+        [self.licenseTextField resignFirstResponder];
+    }
+}
+
+- (void)pasteLicenseKey:(UIButton *)sender {
+    (void)sender;
+    NSString *clipboard = UIPasteboard.generalPasteboard.string;
+    if (clipboard.length > 0) {
+        self.licenseTextField.text = [clipboard stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    [self.licenseTextField becomeFirstResponder];
 }
 
 - (NSString *)licenseInputText { return self.licenseTextField.text ?: @""; }
