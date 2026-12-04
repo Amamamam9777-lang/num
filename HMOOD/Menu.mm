@@ -2409,32 +2409,9 @@ void DrawMenuHudBadge(ImDrawList* draw, ImVec2 center, float diameter) {
 void RenderMenu() {
     WOLFLicenseStart();
     if (!WOLFLicenseIsReady()) {
-        ImGuiIO& licenseIO = ImGui::GetIO();
-        ImVec2 licenseSize(420.0f, 230.0f);
-        ImGui::SetNextWindowPos(ImVec2(licenseIO.DisplaySize.x * 0.5f - licenseSize.x * 0.5f,
-                                      licenseIO.DisplaySize.y * 0.5f - licenseSize.y * 0.5f),
-                                ImGuiCond_Always);
-        ImGui::SetNextWindowSize(licenseSize, ImGuiCond_Always);
-        ImGui::Begin("WOLF 2026 License", nullptr,
-                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
-                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::TextUnformatted("WOLF 2026");
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", WOLFLicenseMessage());
-        ImGui::Spacing();
-        ImGui::SetNextItemWidth(-1.0f);
+        // License entry and activation are rendered by the native UIKit overlay
+        // in PubgLoad.mm. Do not draw a second ImGui license panel over it.
         WOLFSetLicenseInputVisible(YES);
-        ImGui::TextDisabled("Tap the white field to type or paste your key");
-        ImGui::Spacing();
-        if (WOLFLicenseIsChecking()) {
-            ImGui::BeginDisabled();
-            ImGui::Button("Checking...", ImVec2(-1.0f, 38.0f));
-            ImGui::EndDisabled();
-        } else if (ImGui::Button("ACTIVATE LICENSE", ImVec2(-1.0f, 38.0f))) {
-            NSString *enteredKey = WOLFGetLicenseInputText();
-            WOLFLicenseSubmit(enteredKey.UTF8String);
-        }
-        ImGui::End();
         return;
     }
     WOLFSetLicenseInputVisible(NO);
