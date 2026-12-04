@@ -366,43 +366,36 @@ void ApplyImGuiStyle() {
     s.ButtonTextAlign = {0.5f, 0.5f};
 
     auto* c = s.Colors;
-    c[ImGuiCol_Text] = {1.f, 1.f, 1.f, 1.f};
-    c[ImGuiCol_TextDisabled] = {0.557f, 0.557f, 0.620f, 1.f};
-    c[ImGuiCol_WindowBg] = {0.031f, 0.035f, 0.055f, 1.f};
-    c[ImGuiCol_ChildBg] = {0.051f, 0.059f, 0.086f, 1.f};
-    c[ImGuiCol_PopupBg] = {0.043f, 0.047f, 0.071f, 0.98f};
-    c[ImGuiCol_Border] = {0.110f, 0.118f, 0.180f, 1.f};
-    c[ImGuiCol_BorderShadow] = {0.f, 0.f, 0.f, 0.f};
-    c[ImGuiCol_FrameBg] = {0.075f, 0.082f, 0.122f, 1.f};
-    c[ImGuiCol_FrameBgHovered] = {0.098f, 0.106f, 0.157f, 1.f};
-    c[ImGuiCol_FrameBgActive] = {0.118f, 0.129f, 0.192f, 1.f};
-    c[ImGuiCol_TitleBg] = {0.031f, 0.035f, 0.055f, 1.f};
-    c[ImGuiCol_TitleBgActive] = {0.031f, 0.035f, 0.055f, 1.f};
-    c[ImGuiCol_TitleBgCollapsed] = {0.031f, 0.035f, 0.055f, 1.f};
-    c[ImGuiCol_ScrollbarBg] = {0.f, 0.f, 0.f, 0.f};
-    c[ImGuiCol_ScrollbarGrab] = {0.110f, 0.118f, 0.180f, 1.f};
-    c[ImGuiCol_ScrollbarGrabHovered] = {0.035f, 0.38f, 0.98f, 0.5f};
-    c[ImGuiCol_ScrollbarGrabActive] = {0.035f, 0.38f, 0.98f, 1.f};
-    c[ImGuiCol_CheckMark] = {0.035f, 0.38f, 0.98f, 1.f};
-    c[ImGuiCol_SliderGrab] = {0.035f, 0.38f, 0.98f, 1.f};
-    c[ImGuiCol_SliderGrabActive] = {1.f, 0.380f, 0.490f, 1.f};
-    c[ImGuiCol_Button] = {0.075f, 0.082f, 0.122f, 1.f};
-    c[ImGuiCol_ButtonHovered] = {0.035f, 0.38f, 0.98f, 0.18f};
-    c[ImGuiCol_ButtonActive] = {0.035f, 0.38f, 0.98f, 0.35f};
-    c[ImGuiCol_Header] = {0.035f, 0.38f, 0.98f, 0.15f};
-    c[ImGuiCol_HeaderHovered] = {0.035f, 0.38f, 0.98f, 0.25f};
-    c[ImGuiCol_HeaderActive] = {0.035f, 0.38f, 0.98f, 0.40f};
-    c[ImGuiCol_Separator] = {0.110f, 0.118f, 0.180f, 1.f};
-    c[ImGuiCol_SeparatorHovered] = {0.035f, 0.38f, 0.98f, 0.5f};
-    c[ImGuiCol_SeparatorActive] = {0.035f, 0.38f, 0.98f, 1.f};
-    c[ImGuiCol_Tab] = {0.051f, 0.059f, 0.086f, 1.f};
-    c[ImGuiCol_TabHovered] = {0.035f, 0.38f, 0.98f, 0.20f};
-    c[ImGuiCol_TabActive] = {0.035f, 0.38f, 0.98f, 0.30f};
-    c[ImGuiCol_TableHeaderBg] = {0.031f, 0.035f, 0.055f, 1.f};
-    c[ImGuiCol_TableBorderStrong] = {0.110f, 0.118f, 0.180f, 1.f};
-    c[ImGuiCol_TableBorderLight] = {0.075f, 0.082f, 0.122f, 1.f};
-    c[ImGuiCol_TableRowBg] = {0.f, 0.f, 0.f, 0.f};
-    c[ImGuiCol_TableRowBgAlt] = {1.f, 1.f, 1.f, 0.025f};
+    for (int i = 0; i < ImGuiCol_COUNT; ++i) c[i] = ImVec4(0.f, 0.f, 0.f, 1.f);
+    c[ImGuiCol_Text] = ImVec4(1.f, 1.f, 1.f, 1.f);
+    c[ImGuiCol_TextDisabled] = ImVec4(.62f, .62f, .62f, 1.f);
+    c[ImGuiCol_WindowBg] = ImVec4(0.f, 0.f, 0.f, 1.f);
+    c[ImGuiCol_ChildBg] = ImVec4(0.f, 0.f, 0.f, 1.f);
+    c[ImGuiCol_PopupBg] = ImVec4(.025f, .025f, .025f, .99f);
+    c[ImGuiCol_Border] = ImVec4(1.f, 1.f, 1.f, 1.f);
+    c[ImGuiCol_FrameBg] = ImVec4(.08f, .08f, .08f, 1.f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(.16f, .16f, .16f, 1.f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(.22f, .22f, .22f, 1.f);
+    c[ImGuiCol_TitleBg] = ImVec4(0.f, 0.f, 0.f, 1.f);
+    c[ImGuiCol_TitleBgActive] = ImVec4(0.f, 0.f, 0.f, 1.f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0.f, 0.f, 0.f, 1.f);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(.45f, .45f, .45f, 1.f);
+    c[ImGuiCol_CheckMark] = ImVec4(1.f, 1.f, 1.f, 1.f);
+    c[ImGuiCol_SliderGrab] = ImVec4(.8f, .8f, .8f, 1.f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(1.f, 1.f, 1.f, 1.f);
+    c[ImGuiCol_Button] = ImVec4(.035f, .035f, .035f, 1.f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(.16f, .16f, .16f, 1.f);
+    c[ImGuiCol_ButtonActive] = ImVec4(.25f, .25f, .25f, 1.f);
+    c[ImGuiCol_Header] = ImVec4(.12f, .12f, .12f, 1.f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(.2f, .2f, .2f, 1.f);
+    c[ImGuiCol_HeaderActive] = ImVec4(.28f, .28f, .28f, 1.f);
+    c[ImGuiCol_Separator] = ImVec4(.65f, .65f, .65f, 1.f);
+    c[ImGuiCol_Tab] = ImVec4(.02f, .02f, .02f, 1.f);
+    c[ImGuiCol_TabHovered] = ImVec4(.2f, .2f, .2f, 1.f);
+    c[ImGuiCol_TabActive] = ImVec4(.12f, .12f, .12f, 1.f);
+    c[ImGuiCol_TableHeaderBg] = ImVec4(.03f, .03f, .03f, 1.f);
+    c[ImGuiCol_TableBorderStrong] = ImVec4(.55f, .55f, .55f, 1.f);
+    c[ImGuiCol_TableBorderLight] = ImVec4(.25f, .25f, .25f, 1.f);
 }
 
 // HMOOD__TG@i_8_f
@@ -827,11 +820,11 @@ namespace CyberMenu {
 // HMOOD__TG@i_8_f
 
 
-    static const ImU32 Red = IM_COL32(23, 93, 195, 255);
-    static const ImU32 White = IM_COL32(203, 204, 209, 255);
-    static const ImU32 Muted = IM_COL32(112, 120, 130, 255);
-    static const ImU32 Cyan = IM_COL32(17, 178, 201, 255);
-    static const ImU32 Green = IM_COL32(37, 216, 125, 255);
+    static const ImU32 Red = IM_COL32(255, 255, 255, 255);
+    static const ImU32 White = IM_COL32(255, 255, 255, 255);
+    static const ImU32 Muted = IM_COL32(165, 165, 165, 255);
+    static const ImU32 Cyan = IM_COL32(255, 255, 255, 255);
+    static const ImU32 Green = IM_COL32(255, 255, 255, 255);
 
     struct Canvas {
         ImDrawList* dl;
@@ -1491,19 +1484,33 @@ namespace CyberMenu {
 // HMOOD__TG@i_8_f
 
 
-    static void frame(const Canvas& c) {
-        // WOLF clean layout: outer metallic/chrome frame intentionally removed.
-        // Keep the WOLF title artwork; the content panels and navigation remain unchanged.
-        Reference& brand = artwork(1);
-        if (brand.texture) {
-            const float width = 610.f, height = width * brand.h / brand.w;
-            c.dl->AddImage((__bridge ImTextureID)brand.texture, c.p(220, 27), c.p(220 + width, 27 + height),
-                           {0, 0}, {1, 1}, IM_COL32(225, 227, 232, 255));
-        } else {
-            const float titleSize = 44.f;
-            const float textWidth = ImGui::GetFont()->CalcTextSizeA(titleSize, FLT_MAX, 0, "WOLF").x;
-            c.text(540.f - textWidth * .5f, 60, "WOLF", titleSize, White);
+    static void frame(const Canvas& c, int& page) {
+        // WOLF 2026 monochrome reference: centered wolf mark, horizontal navigation,
+        // and a single large outlined content surface.
+        Reference& wolf = artwork(2);
+        if (wolf.texture) {
+            const float w = 88.f, h = w * wolf.h / wolf.w;
+            c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(468, 5), c.p(468 + w, 5 + h),
+                           {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 255));
         }
+        const char* labels[] = {"News", "Visuals", "Aimbot", "Memory", "Settings"};
+        const int glyphs[] = {Information, Eye, Target, MemoryChip, Gear};
+        const float x0 = 20.f, y = 103.f, gap = 18.f, w = 184.f, h = 50.f;
+        for (int i = 0; i < 5; ++i) {
+            const float x = x0 + i * (w + gap);
+            const bool active = page == i;
+            const ImU32 edge = IM_COL32(255, 255, 255, active ? 255 : 225);
+            c.dl->AddRect(c.p(x, y), c.p(x + w, y + h), edge, 14.f * c.scale, 0,
+                          (active ? 2.8f : 1.8f) * c.scale);
+            icon(c, glyphs[i], x + 17.f, y + 13.f, 24.f, White);
+            c.text(x + 54.f, y + 14.f, labels[i], 20.f, White, 120.f);
+            if (hit(c, (std::string("##wolf_tab_") + std::to_string(i)).c_str(), x, y, w, h))
+                page = i;
+        }
+        c.dl->AddRect(c.p(20, 166), c.p(1004, 660), IM_COL32(255, 255, 255, 255),
+                      17.f * c.scale, 0, 2.1f * c.scale);
+        c.text(43, 178, labels[page], 21.f, White, 300.f);
+        c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
     }
 
     static bool closeButton(const Canvas& c) {
@@ -2372,6 +2379,10 @@ namespace CyberMenu {
 // HMOOD__TG@i_8_f
 
 
+    static void news(const Canvas& c) {
+        c.text(27, 222, "Initial release 1.0 - WOLF 2026 (5th Anniversary)", 19.f, White, 930.f);
+    }
+
     static void render() {
         static PageMotion motion;
         if (!MenDeal) {
@@ -2405,21 +2416,23 @@ namespace CyberMenu {
             Canvas c{ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), scale};
             ImGui::SetWindowFontScale(ImClamp(scale * 1.5f, .7f, 1.5f));
             static int page = 0;
-            frame(c);
-            navigation(c, page);
-            if (closeButton(c))
-                MenDeal = false;
             motion.update(page);
+            frame(c, page);
+            Settings::Tab = page;
             headerSweep(c, motion.age);
             Canvas pageCanvas = c;
+            // Shift the existing feature layouts into the centered reference content area.
+            pageCanvas.origin.x -= 250.f * scale;
+            pageCanvas.origin.y += 48.f * scale;
             pageCanvas.origin.x += motion.offset() * scale;
             pageCanvas.switchReveal = motion.switches();
             pageCanvas.animationTime = motion.lastFrame;
             Canvas content = pageCanvas;
             const int firstContentVertex = c.dl->VtxBuffer.Size;
+            c.dl->PushClipRect(c.p(21, 210), c.p(1003, 659), true);
             switch (page) {
             case 0:
-                home(pageCanvas);
+                news(pageCanvas);
                 break;
             case 1:
                 visual(content);
@@ -2431,9 +2444,10 @@ namespace CyberMenu {
                 memory(content);
                 break;
             default:
-    settings(content);
-    break;
+                settings(content);
+                break;
             }
+            c.dl->PopClipRect();
             fadeContent(c.dl, firstContentVertex, motion.opacity());
             if (!MenDeal)
                 motion.shown = false;
