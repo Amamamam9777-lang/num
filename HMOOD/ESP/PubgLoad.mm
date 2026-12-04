@@ -132,9 +132,19 @@ float menuIconAlpha = .92f;
             [icon setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
             icon.backgroundColor = [UIColor colorWithRed:.35f green:.02f blue:.08f alpha:1.f];
         }
-        icon.imageView.contentMode = UIViewContentModeScaleAspectFit;
-        icon.accessibilityLabel = @"HMOOD VIP";
-        icon.layer.cornerRadius = 26.f;
+        icon.imageView.contentMode = UIViewContentModeScaleAspectFill;
+
+// Круглая кнопка
+icon.layer.cornerRadius = 26.f;
+icon.layer.masksToBounds = YES;
+icon.clipsToBounds = YES;
+
+// Круглая обрезка самого изображения
+icon.imageView.layer.cornerRadius = 26.f;
+icon.imageView.layer.masksToBounds = YES;
+icon.imageView.clipsToBounds = YES;
+
+icon.accessibilityLabel = @"HMOOD VIP";
         icon.layer.shadowColor = UIColor.blackColor.CGColor;
         icon.layer.shadowOpacity = .5f;
         icon.layer.shadowRadius = 4.f;
