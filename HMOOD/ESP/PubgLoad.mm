@@ -39,6 +39,7 @@ float menuIconAlpha = .92f;
 @property(nonatomic, strong) NSTimer* iconTimer;
 @property(nonatomic, strong) UITextField* licenseTextField;
 @property(nonatomic, strong) UIButton* licensePasteButton;
+@property(nonatomic, strong) UIButton* licenseActivateButton;
 @property(nonatomic, strong) UIView* licenseInputContainer;
 @property(nonatomic, weak) UIView* licenseInputHostView;
 @property(nonatomic, assign) CGPoint dragOrigin;
@@ -49,6 +50,7 @@ float menuIconAlpha = .92f;
 - (void)refreshMenuIcon;
 - (void)dragMenuIcon:(UIPanGestureRecognizer*)gesture;
 - (void)pasteLicenseKey:(UIButton*)sender;
+- (void)activateLicenseKey:(UIButton*)sender;
 @end
 
 @implementation ImGuiLoad
@@ -244,13 +246,24 @@ icon.accessibilityLabel = @"HMOOD VIP";
         paste.accessibilityLabel = @"Paste license key from clipboard";
         [paste addTarget:self action:@selector(pasteLicenseKey:) forControlEvents:UIControlEventTouchUpInside];
 
+        UIButton *activate = [UIButton buttonWithType:UIButtonTypeSystem];
+        activate.backgroundColor = [UIColor colorWithRed:.35 green:.02 blue:.08 alpha:1.0];
+        activate.layer.cornerRadius = 9.0;
+        activate.layer.masksToBounds = YES;
+        [activate setTitle:@"ACTIVATE LICENSE" forState:UIControlStateNormal];
+        [activate setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        activate.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+        [activate addTarget:self action:@selector(activateLicenseKey:) forControlEvents:UIControlEventTouchUpInside];
+
         [container addSubview:field];
         [container addSubview:paste];
+        [container addSubview:activate];
         [host addSubview:container];
 
         self.licenseInputContainer = container;
         self.licenseTextField = field;
         self.licensePasteButton = paste;
+        self.licenseActivateButton = activate;
         self.licenseInputHostView = host;
     }
 
@@ -258,13 +271,15 @@ icon.accessibilityLabel = @"HMOOD VIP";
     CGFloat pasteWidth = 48.0;
     CGFloat gap = 10.0;
     CGFloat fieldWidth = totalWidth - pasteWidth - gap;
-    CGFloat height = 48.0;
+    CGFloat rowHeight = 48.0;
+    CGFloat height = 104.0;
     CGFloat x = (host.bounds.size.width - totalWidth) * 0.5;
-    CGFloat y = host.bounds.size.height * 0.5 + 2.0;
+    CGFloat y = host.bounds.size.height * 0.5 - height * 0.5;
 
     self.licenseInputContainer.frame = CGRectMake(x, y, totalWidth, height);
-    self.licenseTextField.frame = CGRectMake(0, 0, fieldWidth, height);
-    self.licensePasteButton.frame = CGRectMake(fieldWidth + gap, 0, pasteWidth, height);
+    self.licenseTextField.frame = CGRectMake(0, 0, fieldWidth, rowHeight);
+    self.licensePasteButton.frame = CGRectMake(fieldWidth + gap, 0, pasteWidth, rowHeight);
+    self.licenseActivateButton.frame = CGRectMake(0, rowHeight + 8.0, totalWidth, 48.0);
     self.licenseInputContainer.hidden = !visible;
 
     if (visible) {
@@ -291,6 +306,14 @@ icon.accessibilityLabel = @"HMOOD VIP";
         self.licenseTextField.text = [clipboard stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     }
     [self.licenseTextField becomeFirstResponder];
+}
+
+- (void)activateLicenseKey:(UIButton *)sender {
+    (void)sender;
+    NSString *key = [self.licenseTextField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (key.length == 0) return;
+    [self.licenseTextField resignFirstResponder];
+    WOLFLicenseSubmit(key.UTF8String);
 }
 
 - (NSString *)licenseInputText { return self.licenseTextField.text ?: @""; }
