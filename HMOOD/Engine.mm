@@ -185,9 +185,9 @@ namespace Variables {
     
     id<MTLCommandBuffer> commandBuffer = [self.commandQueue commandBuffer];
     
-if (MenDeal == true) {
+if (MenDeal || !WOLFLicenseIsReady()) {
     [self.view setUserInteractionEnabled:YES];
-} else if (MenDeal == false) {
+} else {
     [self.view setUserInteractionEnabled:NO];
 }
 
