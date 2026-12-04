@@ -2409,7 +2409,6 @@ void DrawMenuHudBadge(ImDrawList* draw, ImVec2 center, float diameter) {
 void RenderMenu() {
     WOLFLicenseStart();
     if (!WOLFLicenseIsReady()) {
-        static char licenseKey[129] = {};
         ImGuiIO& licenseIO = ImGui::GetIO();
         ImVec2 licenseSize(420.0f, 230.0f);
         ImGui::SetNextWindowPos(ImVec2(licenseIO.DisplaySize.x * 0.5f - licenseSize.x * 0.5f,
@@ -2424,18 +2423,21 @@ void RenderMenu() {
         ImGui::TextWrapped("%s", WOLFLicenseMessage());
         ImGui::Spacing();
         ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputText("##wolf_license_key", licenseKey, sizeof(licenseKey));
+        WOLFSetLicenseInputVisible(YES);
+        ImGui::TextDisabled("Tap the white field to type or paste your key");
         ImGui::Spacing();
         if (WOLFLicenseIsChecking()) {
             ImGui::BeginDisabled();
             ImGui::Button("Checking...", ImVec2(-1.0f, 38.0f));
             ImGui::EndDisabled();
         } else if (ImGui::Button("ACTIVATE LICENSE", ImVec2(-1.0f, 38.0f))) {
-            WOLFLicenseSubmit(licenseKey);
+            NSString *enteredKey = WOLFGetLicenseInputText();
+            WOLFLicenseSubmit(enteredKey.UTF8String);
         }
         ImGui::End();
         return;
     }
+    WOLFSetLicenseInputVisible(NO);
 
     static bool luaSkinsStateLoaded = false;
     if (!luaSkinsStateLoaded) {
