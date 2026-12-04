@@ -3,11 +3,13 @@
 #import "Engine.h"
 #import "menu.h"
 #import "HeeeNoScreenShotView.h"
+#import "../WOLFLicense.h"
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <atomic>
 
 bool aPVQRIF = false;
 bool zQkX8A = false;
@@ -35,6 +37,7 @@ float menuIconAlpha = .92f;
 @property(nonatomic, strong) HMOODFloatingWindow* floatingWindow;
 @property(nonatomic, strong) UIButton* menuIconView;
 @property(nonatomic, strong) NSTimer* iconTimer;
+@property(nonatomic, strong) UITextField* licenseTextField;
 @property(nonatomic, assign) CGPoint dragOrigin;
 @property(nonatomic, assign) BOOL dragging;
 @property(nonatomic, assign) CGSize previousWindowSize;
@@ -89,7 +92,7 @@ float menuIconAlpha = .92f;
     view.frame = window.bounds;
     view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     if (!view.superview) [window.rootViewController.view addSubview:view];
-    view.userInteractionEnabled = MenDeal;
+    view.userInteractionEnabled = MenDeal || !WOLFLicenseIsReady();
 }
 
 - (void)initTapGes {
@@ -112,6 +115,8 @@ float menuIconAlpha = .92f;
 - (void)refreshMenuIcon {
     UIWindow* window = [self getKeyWindow];
     if (!window) { self.floatingWindow.hidden = YES; return; }
+    if (!WOLFLicenseIsReady()) { self.floatingWindow.hidden = YES; [self setLicenseInputVisible:YES]; return; }
+    [self setLicenseInputVisible:NO];
     if (!self.floatingWindow || self.floatingWindow.windowScene != window.windowScene) {
         self.floatingWindow.hidden = YES;
         HMOODFloatingWindow* floating = [[HMOODFloatingWindow alloc] initWithWindowScene:window.windowScene];
@@ -181,6 +186,42 @@ icon.accessibilityLabel = @"HMOOD VIP";
     self.floatingWindow.hidden = NO;
 }
 
+- (void)setLicenseInputVisible:(BOOL)visible {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self setLicenseInputVisible:visible]; });
+        return;
+    }
+    [self attachRenderer];
+    UIView *host = self.vna.view;
+    if (!host) return;
+    if (!self.licenseTextField) {
+        UITextField *field = [[UITextField alloc] initWithFrame:CGRectZero];
+        field.borderStyle = UITextBorderStyleRoundedRect;
+        field.backgroundColor = UIColor.whiteColor;
+        field.textColor = UIColor.blackColor;
+        field.tintColor = [UIColor colorWithRed:.75 green:.08 blue:.16 alpha:1];
+        field.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        field.placeholder = @"WOLF-XXXX-XXXX-XXXX";
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.spellCheckingType = UITextSpellCheckingTypeNo;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        field.returnKeyType = UIReturnKeyDone;
+        field.keyboardType = UIKeyboardTypeASCIICapable;
+        field.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        [host addSubview:field];
+        self.licenseTextField = field;
+    }
+    CGFloat width = MIN(340.0, MAX(220.0, host.bounds.size.width - 48.0));
+    self.licenseTextField.frame = CGRectMake((host.bounds.size.width-width)*.5,
+                                              host.bounds.size.height*.5 + 2.0,
+                                              width, 42.0);
+    self.licenseTextField.hidden = !visible;
+    if (!visible && self.licenseTextField.isFirstResponder) [self.licenseTextField resignFirstResponder];
+}
+
+- (NSString *)licenseInputText { return self.licenseTextField.text ?: @""; }
+
 - (void)dragMenuIcon:(UIPanGestureRecognizer*)gesture {
     if (gesture.state == UIGestureRecognizerStateBegan) {
         self.dragging = YES;
@@ -221,3 +262,12 @@ icon.accessibilityLabel = @"HMOOD VIP";
     [self refreshMenuIcon];
 }
 @end
+
+static std::atomic<int> gWolfLicenseFieldVisibility(-1);
+void WOLFSetLicenseInputVisible(BOOL visible) {
+    const int desired = visible ? 1 : 0;
+    if (gWolfLicenseFieldVisibility.exchange(desired) == desired) return;
+    if ([NSThread isMainThread]) [[ImGuiLoad share] setLicenseInputVisible:visible];
+    else dispatch_async(dispatch_get_main_queue(), ^{ [[ImGuiLoad share] setLicenseInputVisible:visible]; });
+}
+NSString *WOLFGetLicenseInputText(void) { return [[ImGuiLoad share] licenseInputText]; }
