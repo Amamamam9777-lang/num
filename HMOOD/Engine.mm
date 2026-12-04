@@ -2,6 +2,7 @@
  
 
 #import "Engine.h"
+#import "WOLFLicense.h"
 #include "menu.h"
 #include "esp.h"
 #import "mahoa.h"
@@ -199,12 +200,14 @@ MTLRenderPassDescriptor* renderPassDescriptor = view.currentRenderPassDescriptor
         
         ImGui_ImplMetal_NewFrame(renderPassDescriptor);
         ImGui::NewFrame();
-        if (imgui::ESP || Settings::Aimbot::Tick || Enable) {
-            Drawesp();
-               }
-
-DrawWorldEsp();
-RenderMenu();
+        WOLFLicenseStart();
+        if (WOLFLicenseIsReady()) {
+            if (imgui::ESP || Settings::Aimbot::Tick || Enable) {
+                Drawesp();
+            }
+            DrawWorldEsp();
+        }
+        RenderMenu();
         
             
         ImGui::Render();

@@ -18,6 +18,7 @@
 #import <Metal/Metal.h>
 #include <string>
 #import "Engine.h"
+#import "WOLFLicense.h"
 #import "mahoa.h"
 #include "Tools.h"
 #import "PubgLoad.h"
@@ -2406,6 +2407,36 @@ void DrawMenuHudBadge(ImDrawList* draw, ImVec2 center, float diameter) {
 
 // HMOOD__TG@i_8_f
 void RenderMenu() {
+    WOLFLicenseStart();
+    if (!WOLFLicenseIsReady()) {
+        static char licenseKey[129] = {};
+        ImGuiIO& licenseIO = ImGui::GetIO();
+        ImVec2 licenseSize(420.0f, 230.0f);
+        ImGui::SetNextWindowPos(ImVec2(licenseIO.DisplaySize.x * 0.5f - licenseSize.x * 0.5f,
+                                      licenseIO.DisplaySize.y * 0.5f - licenseSize.y * 0.5f),
+                                ImGuiCond_Always);
+        ImGui::SetNextWindowSize(licenseSize, ImGuiCond_Always);
+        ImGui::Begin("WOLF 2026 License", nullptr,
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::TextUnformatted("WOLF 2026");
+        ImGui::Separator();
+        ImGui::TextWrapped("%s", WOLFLicenseMessage());
+        ImGui::Spacing();
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText("##wolf_license_key", licenseKey, sizeof(licenseKey));
+        ImGui::Spacing();
+        if (WOLFLicenseIsChecking()) {
+            ImGui::BeginDisabled();
+            ImGui::Button("Checking...", ImVec2(-1.0f, 38.0f));
+            ImGui::EndDisabled();
+        } else if (ImGui::Button("ACTIVATE LICENSE", ImVec2(-1.0f, 38.0f))) {
+            WOLFLicenseSubmit(licenseKey);
+        }
+        ImGui::End();
+        return;
+    }
+
     static bool luaSkinsStateLoaded = false;
     if (!luaSkinsStateLoaded) {
         luaSkinsStateLoaded = true;
