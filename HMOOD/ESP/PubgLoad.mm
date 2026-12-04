@@ -228,14 +228,19 @@ icon.accessibilityLabel = @"HMOOD VIP";
         field.userInteractionEnabled = YES;
         field.enabled = YES;
         field.text = @"";
+        [field addTarget:self action:@selector(focusLicenseField:) forControlEvents:UIControlEventTouchDown];
 
         UIButton *paste = [UIButton buttonWithType:UIButtonTypeSystem];
         paste.backgroundColor = [UIColor colorWithRed:.72 green:.05 blue:.13 alpha:1];
-        paste.layer.cornerRadius = 9.0;
+        // Compact circular paste control beside the license field.
+        paste.layer.cornerRadius = 24.0;
+        paste.layer.masksToBounds = YES;
         paste.clipsToBounds = YES;
-        [paste setTitle:@"PASTE" forState:UIControlStateNormal];
+        paste.layer.borderWidth = 1.0;
+        paste.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+        [paste setTitle:@"↓" forState:UIControlStateNormal];
         [paste setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        paste.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        paste.titleLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightBold];
         paste.accessibilityLabel = @"Paste license key from clipboard";
         [paste addTarget:self action:@selector(pasteLicenseKey:) forControlEvents:UIControlEventTouchUpInside];
 
@@ -250,10 +255,10 @@ icon.accessibilityLabel = @"HMOOD VIP";
     }
 
     CGFloat totalWidth = MIN(390.0, MAX(260.0, host.bounds.size.width - 32.0));
-    CGFloat pasteWidth = 76.0;
-    CGFloat gap = 8.0;
+    CGFloat pasteWidth = 48.0;
+    CGFloat gap = 10.0;
     CGFloat fieldWidth = totalWidth - pasteWidth - gap;
-    CGFloat height = 46.0;
+    CGFloat height = 48.0;
     CGFloat x = (host.bounds.size.width - totalWidth) * 0.5;
     CGFloat y = host.bounds.size.height * 0.5 + 2.0;
 
@@ -270,6 +275,13 @@ icon.accessibilityLabel = @"HMOOD VIP";
     } else if (self.licenseTextField.isFirstResponder) {
         [self.licenseTextField resignFirstResponder];
     }
+}
+
+- (void)focusLicenseField:(UITextField *)sender {
+    // Explicitly request the iOS keyboard when the user taps the field.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [sender becomeFirstResponder];
+    });
 }
 
 - (void)pasteLicenseKey:(UIButton *)sender {
