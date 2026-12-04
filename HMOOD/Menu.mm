@@ -160,23 +160,9 @@ UIImage* GetMenuBadgeImage() {
     static UIImage* badge = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSData* data = [[NSData alloc] initWithBase64EncodedString:
-            [NSString stringWithUTF8String:kWolfBadgeImage] options:0];
-        UIImage* source = data ? [UIImage imageWithData:data] : nil;
-        if (!source.CGImage) return;
-        CGImageRef crop = CGImageCreateWithImageInRect(source.CGImage, CGRectMake(0, 0, 512, 512));
-        if (!crop) return;
-        UIImage* circle = [UIImage imageWithCGImage:crop];
-        UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
-        format.scale = 1.f;
-        format.opaque = NO;
-        UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(448, 448) format:format];
-        badge = [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
-            (void)context;
-            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, 448, 448)] addClip];
-            [circle drawInRect:CGRectMake(0, 0, 448, 448)];
-        }];
-        CGImageRelease(crop);
+        NSString* encoded = [NSString stringWithUTF8String:kWolfFlatIcon];
+        NSData* data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+        badge = data ? [UIImage imageWithData:data] : nil;
     });
     return badge;
 }
@@ -949,7 +935,7 @@ namespace CyberMenu {
         attempted[index] = true;
         @autoreleasepool {
             const char* bytes[] = {kCyberDetailedFrame, kCyberDetailedBrand, kCyberDetailedBrand};
-            const CGRect crops[] = {CGRectMake(8, 8, 1528, 978), CGRectMake(0, 0, 2172, 724), CGRectMake(0, 0, 448, 448)};
+            const CGRect crops[] = {CGRectMake(8, 8, 1528, 978), CGRectMake(0, 0, 2172, 724), CGRectMake(0, 0, 512, 512)};
             NSString* encoded = [[NSString alloc] initWithUTF8String:bytes[index]];
             NSData* data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
             UIImage* decoded = index == 2 ? GetMenuBadgeImage() : (data ? [UIImage imageWithData:data] : nil);
@@ -1170,68 +1156,13 @@ namespace CyberMenu {
     };
 
     static void icon(const Canvas& c, int kind, float x, float y, float size, ImU32 color = Red) {
-        if (kind < 0)
-            return;
-        static const char* const symbols[] = {ICON_FA_USER,
-                                              ICON_FA_CROSSHAIRS,
-                                              ICON_FA_LIST,
-                                              ICON_FA_VECTOR_SQUARE,
-                                              ICON_FA_EXCLAMATION_TRIANGLE,
-                                              ICON_FA_USERS,
-                                              ICON_FA_RULER,
-                                              ICON_FA_BOLT,
-                                              ICON_FA_ADDRESS_CARD,
-                                              ICON_FA_QUESTION,
-                                              ICON_FA_INFO_CIRCLE,
-                                              ICON_FA_HEARTBEAT,
-                                              ICON_FA_COMPASS,
-                                              ICON_FA_BONE,
-                                              ICON_FA_ROBOT,
-                                              ICON_FA_SHIELD_ALT,
-                                              ICON_FA_BOX_OPEN,
-                                              ICON_FA_BOXES,
-                                              ICON_FA_CAR,
-                                              ICON_FA_MAGIC,
-                                              ICON_FA_FIRE,
-                                              ICON_FA_SKULL,
-                                              ICON_FA_EXPAND,
-                                              ICON_FA_TACHOMETER_ALT,
-                                              ICON_FA_PERCENT,
-                                              ICON_FA_PAPER_PLANE,
-                                              ICON_FA_HEADSET,
-                                              ICON_FA_LINK,
-                                              ICON_FA_CLOUD,
-                                              ICON_FA_EYE,
-                                              ICON_FA_COG,
-                                              ICON_FA_GLOBE,
-                                              ICON_FA_SYNC_ALT,
-                                              ICON_FA_GAMEPAD,
-                                              ICON_FA_MOBILE_ALT,
-                                              ICON_FA_CALENDAR_ALT,
-                                              ICON_FA_CHECK_CIRCLE,
-                                              ICON_FA_DATABASE,
-                                              ICON_FA_MEMORY};
-        if (kind >= IM_ARRAYSIZE(symbols))
-            return;
-        const unsigned char* utf8 = (const unsigned char*)symbols[kind];
-        const ImWchar code = (ImWchar)(((utf8[0] & 15) << 12) | ((utf8[1] & 63) << 6) | (utf8[2] & 63));
-        ImFont* font = ImGui::GetFont();
-        const ImFontGlyph* glyph = font->FindGlyphNoFallback(code);
-        if (!glyph) {
-             
-            c.dl->AddCircle(c.p(x + size * .5f, y + size * .5f), size * .36f * c.scale, color, 24,
-                            1.8f * c.scale);
-            return;
-        }
-        const float width = glyph->X1 - glyph->X0, height = glyph->Y1 - glyph->Y0;
-        if (width <= 0 || height <= 0)
-            return;
-        const float fit = ImMin(size * c.scale * c.stretchX / width, size * c.scale * c.stretchY / height);
-        const ImVec2 origin = c.p(x, y);
-        const ImVec2 position = {
-            origin.x + (size * c.scale * c.stretchX - width * fit) * .5f - glyph->X0 * fit,
-            origin.y + (size * c.scale * c.stretchY - height * fit) * .5f - glyph->Y0 * fit};
-        c.dl->AddText(font, font->FontSize * fit, position, color, symbols[kind]);
+        (void)kind;
+        (void)color;
+        if (size <= 0.f) return;
+        Reference& wolf = artwork(2);
+        if (!wolf.texture) return;
+        c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(x, y), c.p(x + size, y + size),
+                       ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 255));
     }
 
 // HMOOD__TG@i_8_f
@@ -1487,6 +1418,7 @@ namespace CyberMenu {
     static void frame(const Canvas& c, int& page) {
         // WOLF 2026 monochrome reference: centered wolf mark, horizontal navigation,
         // and a single large outlined content surface.
+        c.rect(0, 0, 1024, 676, IM_COL32(0, 0, 0, 255));
         Reference& wolf = artwork(2);
         if (wolf.texture) {
             const float w = 88.f, h = w * wolf.h / wolf.w;
@@ -2422,8 +2354,9 @@ namespace CyberMenu {
             headerSweep(c, motion.age);
             Canvas pageCanvas = c;
             // Shift the existing feature layouts into the centered reference content area.
-            pageCanvas.origin.x -= 250.f * scale;
+            pageCanvas.origin.x -= 353.5f * scale;
             pageCanvas.origin.y += 48.f * scale;
+            pageCanvas.stretchX = 1.37f;
             pageCanvas.origin.x += motion.offset() * scale;
             pageCanvas.switchReveal = motion.switches();
             pageCanvas.animationTime = motion.lastFrame;
