@@ -32,7 +32,7 @@ float menuIconAlpha = .92f;
 @end
 
 // HMOOD__TG@i_8_f
-@interface ImGuiLoad ()
+@interface ImGuiLoad () <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) metalbiew* vna;
 @property(nonatomic, strong) HMOODFloatingWindow* floatingWindow;
 @property(nonatomic, strong) UIButton* menuIconView;
@@ -42,6 +42,7 @@ float menuIconAlpha = .92f;
 @property(nonatomic, strong) UIButton* licenseActivateButton;
 @property(nonatomic, strong) UIView* licenseInputContainer;
 @property(nonatomic, weak) UIView* licenseInputHostView;
+@property(nonatomic, strong) UITapGestureRecognizer* licenseDismissTap;
 @property(nonatomic, assign) CGPoint dragOrigin;
 @property(nonatomic, assign) BOOL dragging;
 @property(nonatomic, assign) CGSize previousWindowSize;
@@ -226,6 +227,7 @@ icon.accessibilityLabel = @"HMOOD VIP";
         field.spellCheckingType = UITextSpellCheckingTypeNo;
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
         field.returnKeyType = UIReturnKeyDone;
+        field.delegate = self;
         field.keyboardType = UIKeyboardTypeASCIICapable;
         field.autoresizingMask = UIViewAutoresizingNone;
         field.userInteractionEnabled = YES;
@@ -284,6 +286,14 @@ icon.accessibilityLabel = @"HMOOD VIP";
     self.licenseInputContainer.hidden = !visible;
 
     if (visible) {
+        // Tapping anywhere outside the text field/buttons dismisses the keyboard.
+        if (!self.licenseDismissTap || self.licenseDismissTap.view != host) {
+            [self.licenseDismissTap.view removeGestureRecognizer:self.licenseDismissTap];
+            self.licenseDismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissLicenseKeyboard:)];
+            self.licenseDismissTap.cancelsTouchesInView = NO;
+            self.licenseDismissTap.delegate = self;
+            [host addGestureRecognizer:self.licenseDismissTap];
+        }
         // Reassert z-order on every refresh: the renderer/host may add or
         // reorder subviews while the game transitions between screens.
         if (self.licenseInputContainer.superview != host) [host addSubview:self.licenseInputContainer];
@@ -294,6 +304,31 @@ icon.accessibilityLabel = @"HMOOD VIP";
     } else if (self.licenseTextField.isFirstResponder) {
         [self.licenseTextField resignFirstResponder];
     }
+}
+
+- (void)dismissLicenseKeyboard:(UITapGestureRecognizer *)gesture {
+    (void)gesture;
+    if (self.licenseTextField.isFirstResponder) {
+        [self.licenseTextField resignFirstResponder];
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (gestureRecognizer == self.licenseDismissTap) {
+        // Do not steal taps from the text field or either license button.
+        UIView *view = touch.view;
+        while (view && view != self.licenseInputHostView) {
+            if ([view isKindOfClass:UIControl.class]) return NO;
+            view = view.superview;
+        }
+    }
+    return YES;
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    (void)textField;
+    [self.licenseTextField resignFirstResponder];
+    return YES;
 }
 
 - (void)focusLicenseField:(UITextField *)sender {
