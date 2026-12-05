@@ -98,7 +98,8 @@ float menuIconAlpha = .92f;
     view.frame = window.bounds;
     view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     if (!view.superview) [window.rootViewController.view addSubview:view];
-    view.userInteractionEnabled = MenDeal || !WOLFLicenseIsReady();
+    // Keep Metal from swallowing taps intended for the native license overlay.
+    view.userInteractionEnabled = WOLFLicenseIsReady() && MenDeal;
 }
 
 - (void)initTapGes {
@@ -283,6 +284,9 @@ icon.accessibilityLabel = @"HMOOD VIP";
     self.licenseInputContainer.hidden = !visible;
 
     if (visible) {
+        // Reassert z-order on every refresh: the renderer/host may add or
+        // reorder subviews while the game transitions between screens.
+        if (self.licenseInputContainer.superview != host) [host addSubview:self.licenseInputContainer];
         [host bringSubviewToFront:self.licenseInputContainer];
         self.licenseInputContainer.userInteractionEnabled = YES;
         self.licenseTextField.userInteractionEnabled = YES;
