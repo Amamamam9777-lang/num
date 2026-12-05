@@ -185,11 +185,11 @@ namespace Variables {
     
     id<MTLCommandBuffer> commandBuffer = [self.commandQueue commandBuffer];
     
-if (MenDeal || !WOLFLicenseIsReady()) {
-    [self.view setUserInteractionEnabled:YES];
-} else {
-    [self.view setUserInteractionEnabled:NO];
-}
+// The Metal surface must not intercept UIKit license controls.
+// Before license activation, only the native UITextField/UIButton overlay
+// should receive touches. After activation, Metal receives touches only
+// while the in-game menu is open.
+[self.view setUserInteractionEnabled:(WOLFLicenseIsReady() && MenDeal)];
 
 
 MTLRenderPassDescriptor* renderPassDescriptor = view.currentRenderPassDescriptor;
