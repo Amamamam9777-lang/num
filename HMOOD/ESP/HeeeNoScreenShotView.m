@@ -17,6 +17,15 @@
 
 @implementation HeeeNoScreenShotView
 
+// Keep the full-screen capture-protection container visually present, but do
+// not let it consume game touches outside the actual WOLF menu rectangle.
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+  if (self.restrictsTouchesToInteractiveRect) {
+    return CGRectContainsPoint(self.touchPassthroughInteractiveRect, point);
+  }
+  return [super pointInside:point withEvent:event];
+}
+
 - (instancetype)init {
   self = [super init];
   if (self) {

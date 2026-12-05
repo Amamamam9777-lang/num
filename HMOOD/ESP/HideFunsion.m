@@ -51,6 +51,29 @@
 
     _hideesp.hidden = !(streaming || MenDeal);
 
+    // The ImGui menu is centered and sized with the same scale formula used
+    // in Menu.mm. Only that rectangle should consume touches; all other
+    // screen touches must continue to the underlying game.
+    if (streaming && MenDeal && !_hasInteractiveOverlay) {
+        CGFloat width = view.bounds.size.width;
+        CGFloat height = view.bounds.size.height;
+        CGFloat scale = MIN(MIN(width * 0.98 / 1024.0,
+                                height * 0.98 / 676.0), 1.20);
+        CGSize menuSize = CGSizeMake(1024.0 * scale, 676.0 * scale);
+        CGRect menuRectInView = CGRectMake((width - menuSize.width) * 0.5,
+                                           (height - menuSize.height) * 0.5,
+                                           menuSize.width,
+                                           menuSize.height);
+        _hideesp.touchPassthroughInteractiveRect =
+            [view convertRect:menuRectInView toView:_hideesp];
+        _hideesp.restrictsTouchesToInteractiveRect = YES;
+    } else {
+        // License controls and other native overlays retain their normal
+        // hit-testing behavior. With no menu/overlay, the container is
+        // non-interactive below.
+        _hideesp.restrictsTouchesToInteractiveRect = NO;
+    }
+
     _hideesp.userInteractionEnabled = MenDeal || _hasInteractiveOverlay;
 }
 
@@ -68,6 +91,7 @@
         }
         _hideesp.hidden = NO;
         _hasInteractiveOverlay = YES;
+        _hideesp.restrictsTouchesToInteractiveRect = NO;
         _hideesp.userInteractionEnabled = YES;
         if (overlay.superview != _hideesp) [_hideesp addSubview:overlay];
         [_hideesp bringSubviewToFront:overlay];
