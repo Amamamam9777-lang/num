@@ -1122,20 +1122,14 @@ void Drawesp() {
     espProjectionScale = ImVec2(ImGui::GetIO().DisplaySize.x / viewportWidth,
                                 ImGui::GetIO().DisplaySize.y / viewportHeight);
     int localTeamID = lp->TeamID;
-    // Do not retain raw UObject actor pointers between frames. When a player dies
-    // or the match transitions to spectator/results, actors can be destroyed while
-    // the old 0.7s cache still contains their addresses.
-    std::vector<ASTExtraPlayerCharacter*> cache;
-    std::vector<ASTExtraPlayerCharacter*> actorsThisFrame;
-    GetAllActors(actorsThisFrame);
-    cache.reserve(actorsThisFrame.size());
-    for (auto* a : actorsThisFrame) {
-        if (!a || a == lp) continue;
-        // These checks only filter the current actor snapshot; they are not a
-        // substitute for UObject lifetime guarantees, so pointers are never cached
-        // beyond this render invocation.
-        if (!a->RootComponent || a->bDead || a->TeamID == localTeamID) continue;
-        cache.push_back(a);
+    static std::vector<ASTExtraPlayerCharacter*> cache;
+    static float lastUpdate = 0.f;
+    float now = ImGui::GetTime();
+    std::vector<ASTExtraPlayerCharacter*> tmp;
+
+    if (now - lastUpdate > 0.7f) { GetAllActors(tmp); cache.clear(); for (auto* a : tmp) { if (!a || !a->RootComponent) continue; if (a == lp) continue; if (a->bDead) continue; if (a->TeamID == localTeamID) continue; cache.push_back(a); }
+
+        lastUpdate = now;
     }
     bool isVisible = false;
     UGameplayStatics *gGameplayStatics = (UGameplayStatics *) UGameplayStatics::StaticClass();
