@@ -75,7 +75,9 @@
         _hasInteractiveOverlay = NO;
         if (overlay.superview != hostView) [hostView addSubview:overlay];
         [hostView bringSubviewToFront:overlay];
-        _hideesp.userInteractionEnabled = MenDeal;
+        // The overlay is now attached directly to the host view, not to the
+        // protected container. The container must not intercept its touches.
+        _hideesp.userInteractionEnabled = NO;
     }
 }
 
