@@ -6,6 +6,7 @@
 
 @implementation HideFunsion {
     HeeeNoScreenShotView *_hideesp;
+    BOOL _hasInteractiveOverlay;
 }
 
 + (instancetype)sharedManager {
@@ -50,7 +51,32 @@
 
     _hideesp.hidden = !(streaming || MenDeal);
 
-    _hideesp.userInteractionEnabled = MenDeal;
+    _hideesp.userInteractionEnabled = MenDeal || _hasInteractiveOverlay;
+}
+
+- (void)addOverlayView:(UIView *)overlay
+              hostView:(UIView *)hostView
+           isStreaming:(BOOL)streaming {
+    if (!overlay || !hostView) return;
+
+    if (streaming) {
+        _hideesp.frame = hostView.bounds;
+        _hideesp.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        if (_hideesp.superview != hostView) {
+            [_hideesp removeFromSuperview];
+            [hostView addSubview:_hideesp];
+        }
+        _hideesp.hidden = NO;
+        _hasInteractiveOverlay = YES;
+        _hideesp.userInteractionEnabled = YES;
+        if (overlay.superview != _hideesp) [_hideesp addSubview:overlay];
+        [_hideesp bringSubviewToFront:overlay];
+    } else {
+        _hasInteractiveOverlay = NO;
+        if (overlay.superview != hostView) [hostView addSubview:overlay];
+        [hostView bringSubviewToFront:overlay];
+        _hideesp.userInteractionEnabled = MenDeal;
+    }
 }
 
 @end

@@ -3,6 +3,7 @@
 #import "Engine.h"
 #import "menu.h"
 #import "HeeeNoScreenShotView.h"
+#import "HideFunsion.h"
 #import "../WOLFLicense.h"
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
@@ -16,6 +17,7 @@ bool zQkX8A = false;
 bool MxVsd = false;
 bool MXValQy = false;
 extern bool MenDeal;
+extern bool hideHacker;
 float menuIconAlpha = .92f;
 
 // HMOOD__TG@i_8_f
@@ -211,7 +213,15 @@ icon.accessibilityLabel = @"HMOOD VIP";
         [self.licenseInputContainer removeFromSuperview];
 
         UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
-        container.backgroundColor = UIColor.clearColor;
+        // Compact dark card behind the native license controls.
+        container.backgroundColor = [UIColor colorWithWhite:0.025 alpha:0.94];
+        container.layer.cornerRadius = 14.0;
+        container.layer.borderWidth = 1.0;
+        container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        container.layer.shadowColor = UIColor.blackColor.CGColor;
+        container.layer.shadowOpacity = 0.32;
+        container.layer.shadowRadius = 12.0;
+        container.layer.shadowOffset = CGSizeMake(0, 5);
         container.userInteractionEnabled = YES;
         container.clipsToBounds = NO;
 
@@ -294,10 +304,11 @@ icon.accessibilityLabel = @"HMOOD VIP";
             self.licenseDismissTap.delegate = self;
             [host addGestureRecognizer:self.licenseDismissTap];
         }
-        // Reassert z-order on every refresh: the renderer/host may add or
-        // reorder subviews while the game transitions between screens.
-        if (self.licenseInputContainer.superview != host) [host addSubview:self.licenseInputContainer];
-        [host bringSubviewToFront:self.licenseInputContainer];
+        // Route the license card through the same screen-capture protection
+        // container as the renderer while STREAM is enabled.
+        [[HideFunsion sharedManager] addOverlayView:self.licenseInputContainer
+                                           hostView:host
+                                        isStreaming:hideHacker];
         self.licenseInputContainer.userInteractionEnabled = YES;
         self.licenseTextField.userInteractionEnabled = YES;
         self.licenseTextField.enabled = YES;
