@@ -7,6 +7,7 @@
 @implementation HideFunsion {
     HeeeNoScreenShotView *_hideesp;
     BOOL _hasInteractiveOverlay;
+    UIView *_interactiveOverlay;
 }
 
 + (instancetype)sharedManager {
@@ -51,10 +52,18 @@
 
     _hideesp.hidden = !(streaming || MenDeal);
 
-    // The ImGui menu is centered and sized with the same scale formula used
-    // in Menu.mm. Only that rectangle should consume touches; all other
-    // screen touches must continue to the underlying game.
-    if (streaming && MenDeal && !_hasInteractiveOverlay) {
+    // Keep native controls (especially UITextField) outside the secure-text
+    // capture hierarchy. The protected container only owns hit-testing in the
+    // visible overlay/menu rectangle; all other touches pass to the game.
+    BOOL overlayIsInteractive = _hasInteractiveOverlay &&
+        _interactiveOverlay && !_interactiveOverlay.hidden &&
+        _interactiveOverlay.superview == _hideesp.superview;
+
+    if (streaming && overlayIsInteractive) {
+        _hideesp.touchPassthroughInteractiveRect =
+            [_interactiveOverlay.superview convertRect:_interactiveOverlay.frame toView:_hideesp];
+        _hideesp.restrictsTouchesToInteractiveRect = YES;
+    } else if (streaming && MenDeal) {
         CGFloat width = view.bounds.size.width;
         CGFloat height = view.bounds.size.height;
         CGFloat scale = MIN(MIN(width * 0.98 / 1024.0,
@@ -68,13 +77,10 @@
             [view convertRect:menuRectInView toView:_hideesp];
         _hideesp.restrictsTouchesToInteractiveRect = YES;
     } else {
-        // License controls and other native overlays retain their normal
-        // hit-testing behavior. With no menu/overlay, the container is
-        // non-interactive below.
         _hideesp.restrictsTouchesToInteractiveRect = NO;
     }
 
-    _hideesp.userInteractionEnabled = MenDeal || _hasInteractiveOverlay;
+    _hideesp.userInteractionEnabled = MenDeal || overlayIsInteractive;
 }
 
 - (void)addOverlayView:(UIView *)overlay
@@ -91,16 +97,27 @@
         }
         _hideesp.hidden = NO;
         _hasInteractiveOverlay = YES;
-        _hideesp.restrictsTouchesToInteractiveRect = NO;
+        _interactiveOverlay = overlay;
+
+        // IMPORTANT: do not put a native text field inside _hideesp's secure
+        // UITextField subtree. Doing so can prevent iOS from presenting the
+        // software keyboard. Keep the controls as a normal sibling above it.
+        if (overlay.superview != hostView) {
+            [overlay removeFromSuperview];
+            [hostView addSubview:overlay];
+        }
+        [hostView bringSubviewToFront:overlay];
+
+        _hideesp.touchPassthroughInteractiveRect =
+            [hostView convertRect:overlay.frame toView:_hideesp];
+        _hideesp.restrictsTouchesToInteractiveRect = YES;
         _hideesp.userInteractionEnabled = YES;
-        if (overlay.superview != _hideesp) [_hideesp addSubview:overlay];
-        [_hideesp bringSubviewToFront:overlay];
     } else {
         _hasInteractiveOverlay = NO;
+        _interactiveOverlay = nil;
         if (overlay.superview != hostView) [hostView addSubview:overlay];
         [hostView bringSubviewToFront:overlay];
-        // The overlay is now attached directly to the host view, not to the
-        // protected container. The container must not intercept its touches.
+        _hideesp.restrictsTouchesToInteractiveRect = NO;
         _hideesp.userInteractionEnabled = NO;
     }
 }
