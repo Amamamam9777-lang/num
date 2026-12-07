@@ -8178,62 +8178,9 @@ function ATTC_ZoneMath.GetFutureWhiteCircles(modeOverride)
         end)
     end
 
-    -- 2. YOL: Istemci GameState.WhiteCircle / SafetyZonePosition + Gelecek Faz Tahmin Motoru
-    -- (Online Klasik maclarda CircleMgr sunucu tarafinda kalsa bile mevcut Beyaz ve Mavi alandan
-    --  gelecekteki daralma halkalarini [Phase + 1 .. 8] %100 hesaplar ve haritada cizer!)
-    if #Results <= 1 then
-        pcall(function()
-            local wx, wy, wr, bx, by, br, curPhase = ATTC_ZoneMath.GetClientActiveCircles()
-            if #Results == 1 then
-                wx = wx or Results[1].X
-                wy = wy or Results[1].Y
-                wr = wr or Results[1].R
-                curPhase = Results[1].Phase or curPhase or 0
-            end
-            if wx and wy and wr and wr > 0 then
-                if #Results == 0 then
-                    Results[#Results + 1] = {
-                        X = wx,
-                        Y = wy,
-                        R = wr,
-                        Phase = curPhase
-                    }
-                end
-
-                -- Mevcut daire yeterince buyukse (> 15m), gelecekteki daralma halkalarini (Phase+1 .. 8) uret:
-                if wr > 1500 then
-                    local ratios = { 0.58, 0.54, 0.50, 0.50, 0.50, 0.50 }
-                    local dirX, dirY = 0.0, 0.0
-                    if bx and by and (bx ~= wx or by ~= wy) then
-                        local dx, dy = (wx - bx), (wy - by)
-                        local dLen = math.sqrt(dx * dx + dy * dy)
-                        if dLen > 1.0 then
-                            dirX, dirY = dx / dLen, dy / dLen
-                        end
-                    end
-                    local prevX, prevY, prevR = wx, wy, wr
-                    for step = 1, #ratios do
-                        local nextPhase = curPhase + step
-                        if nextPhase > 8 then break end
-                        local ratio = ratios[step] or 0.50
-                        local nextR = prevR * ratio
-                        if nextR < 1000 then break end
-                        -- Mavi alandan beyaz alana olan daralma vektoru boyunca merkez kaymasi (ic daire dis dairenin icinde kalir):
-                        local maxShift = (prevR - nextR) * 0.35
-                        local nextX = prevX + dirX * maxShift
-                        local nextY = prevY + dirY * maxShift
-                        Results[#Results + 1] = {
-                            X = nextX,
-                            Y = nextY,
-                            R = nextR,
-                            Phase = nextPhase
-                        }
-                        prevX, prevY, prevR = nextX, nextY, nextR
-                    end
-                end
-            end
-        end)
-    end
+    -- Only use coordinates supplied by the game's CircleMgr. Do not synthesize
+    -- future circles from radius ratios or blue/white-circle direction: those
+    -- estimates are not authoritative and can move away from the real safe zone.
 
     local mode = tonumber(modeOverride or (_G.AttcModConfig and _G.AttcModConfig.ZonePredictiveMode) or 1) or 1
     if mode == 2 and #Results > 0 then
@@ -8379,6 +8326,29 @@ ATTC_ZonePredictive.HudPool              = ATTC_ZonePredictive.HudPool or { bg =
 ATTC_ZonePredictive.RedPinPool           = ATTC_ZonePredictive.RedPinPool or { borders = {}, texts = {}, parent = nil }
 _G.ATTC_ZonePredictive = ATTC_ZonePredictive
 _G.ATTC_MapEnemyRadar  = ATTC_ZonePredictive
+
+-- Keep the first authoritative coordinates observed for each phase. Later HUD/map
+-- refreshes may discover additional phases, but may never reposition known rings.
+function ATTC_ZonePredictive.MergeExactCircles(incoming)
+    local byPhase = {}
+    for _, c in ipairs(ATTC_ZonePredictive.CachedCircles or {}) do
+        local phase = tonumber(c.Phase)
+        if phase ~= nil then byPhase[phase] = c end
+    end
+    for _, c in ipairs(incoming or {}) do
+        local phase = tonumber(c.Phase)
+        local x, y, r = tonumber(c.X), tonumber(c.Y), tonumber(c.R)
+        if phase ~= nil and x ~= nil and y ~= nil and r ~= nil and r > 0 and byPhase[phase] == nil then
+            byPhase[phase] = { X = x, Y = y, R = r, Phase = phase }
+        end
+    end
+    local merged = {}
+    for _, c in pairs(byPhase) do merged[#merged + 1] = c end
+    table.sort(merged, function(a, b) return (tonumber(a.Phase) or 0) < (tonumber(b.Phase) or 0) end)
+    ATTC_ZonePredictive.CachedCircles = merged
+    ATTC_ZonePredictive.TargetZone = merged[#merged]
+    return merged
+end
 
 -- _V2 ve _Color Yardımcıları (AttcEspV2Runtime ile %100 Aynı C++ UMG Yapıları):
 local _ZP_FVector2D    = rawget(_G, "FVector2D") or (type(_AttcSafeImport) == "function" and _AttcSafeImport("Vector2D"))
@@ -9428,18 +9398,10 @@ function ATTC_ZonePredictive.DrawOnEntireMap(mapSelf, FutureCircles)
         return false
     end
 
-    if not FutureCircles or #FutureCircles == 0 then
-        local ok, fc = pcall(ATTC_ZoneMath.GetFutureWhiteCircles)
-        if ok and fc and #fc > 0 then
-            FutureCircles = fc
-            ATTC_ZonePredictive.CachedCircles = fc
-            ATTC_ZonePredictive.TargetZone    = fc[#fc]
-        else
-            FutureCircles = ATTC_ZonePredictive.CachedCircles
-        end
+    if FutureCircles and #FutureCircles > 0 then
+        FutureCircles = ATTC_ZonePredictive.MergeExactCircles(FutureCircles)
     else
-        ATTC_ZonePredictive.CachedCircles = FutureCircles
-        ATTC_ZonePredictive.TargetZone    = FutureCircles[#FutureCircles]
+        FutureCircles = ATTC_ZonePredictive.CachedCircles
     end
 
     if not FutureCircles or #FutureCircles == 0 then
@@ -9867,8 +9829,7 @@ function ATTC_ZonePredictive.RenderRealtimeHUD(pc, localPlayer)
         ATTC_ZonePredictive.LastCircleCacheAt = now
         local okF, fc = pcall(ATTC_ZoneMath.GetFutureWhiteCircles, 1)
         if okF and fc and #fc > 0 then
-            ATTC_ZonePredictive.CachedCircles = fc
-            ATTC_ZonePredictive.TargetZone = fc[#fc]
+            ATTC_ZonePredictive.MergeExactCircles(fc)
         end
     end
 
@@ -10185,8 +10146,7 @@ function ATTC_ZonePredictive.ShowFutureWhiteCircles(mapSelf)
 
     local Ok, FutureCircles = pcall(function() return ATTC_ZoneMath.GetFutureWhiteCircles() end)
     if Ok and FutureCircles and #FutureCircles > 0 then
-        ATTC_ZonePredictive.CachedCircles  = FutureCircles
-        ATTC_ZonePredictive.TargetZone     = FutureCircles[#FutureCircles]
+        FutureCircles = ATTC_ZonePredictive.MergeExactCircles(FutureCircles)
         ATTC_ZonePredictive.LastDrawnPhase = FutureCircles[1].Phase or 0
         ATTC_ZonePredictive.LastDrawnRad   = math.floor(tonumber(FutureCircles[1].R) or 0)
     end
@@ -10409,6 +10369,9 @@ function ATTC_ZonePredictive.TickInMatch(hasValidLocalPlayer)
             _G.__AttcPawnFirstSeenClock = nil
             ATTC_ZonePredictive.KnownMapEnemies   = {}
             ATTC_ZonePredictive.CachedMapEnemies  = {}
+            ATTC_ZonePredictive.CachedCircles = {}
+            ATTC_ZonePredictive.TargetZone = nil
+            ATTC_ZonePredictive.LastCircleCacheAt = -999
             ATTC_ZonePredictive.HideFutureWhiteCircles()
             ATTC_ZonePredictive.HideTopMapOverlay()
             ATTC_ZonePredictive.HideMapEnemiesOverlay()
@@ -10439,11 +10402,10 @@ function ATTC_ZonePredictive.TickInMatch(hasValidLocalPlayer)
             if _G.AttcModConfig and _G.AttcModConfig.ZonePredictiveEnabled ~= false then
                 local okC, fc = pcall(ATTC_ZoneMath.GetFutureWhiteCircles)
                 if okC and fc and #fc > 0 then
-                    ATTC_ZonePredictive.CachedCircles = fc
-                    ATTC_ZonePredictive.TargetZone = fc[#fc]
-                    ATTC_ZonePredictive.UpdateHudRadar(fc)
+                    local stableCircles = ATTC_ZonePredictive.MergeExactCircles(fc)
+                    ATTC_ZonePredictive.UpdateHudRadar(stableCircles)
                     -- Harita açık olsun ya da olmasın CanvasPanel_MapImageSize hazırsa alan halkalarını haritaya çiz:
-                    ATTC_ZonePredictive.DrawOnEntireMap(nil, fc)
+                    ATTC_ZonePredictive.DrawOnEntireMap(nil, stableCircles)
                 else
                     ATTC_ZonePredictive.HideHudRadar()
                 end
