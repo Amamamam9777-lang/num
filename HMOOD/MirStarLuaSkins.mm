@@ -7708,7 +7708,7 @@ static const char kMirStarFullItemsLiteHooks[] =
 
 
 
-static const char kMirStarZonePredictive[] = R"__MIRSTAR_ZONE_PREDICTIVE__(
+static const char kMirStarZonePredictive[] = R"ZP(
 -- MirStar standalone bootstrap for Safe Zone Predictive (no ATTC menu / enemy radar).
 _G.AttcModConfig = _G.AttcModConfig or {}
 _G.AttcModConfig.ZonePredictiveEnabled = _G.AttcModConfig.ZonePredictiveEnabled ~= false
@@ -10457,7 +10457,7 @@ end
 
 ATTC_ZonePredictive.HookEntireMapUI(true)
 
-)__MIRSTAR_ZONE_PREDICTIVE__";
+)ZP";
 
 static const MirStarLuaModule kMirStarLuaModules[] = {
     {"06_MirStar_uc.lua", kMirStarUCSpoof},
