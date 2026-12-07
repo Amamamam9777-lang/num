@@ -7708,6 +7708,2757 @@ static const char kMirStarFullItemsLiteHooks[] =
 
 
 
+static const char kMirStarZonePredictive[] = R"__MIRSTAR_ZONE_PREDICTIVE__(
+-- MirStar standalone bootstrap for Safe Zone Predictive (no ATTC menu / enemy radar).
+_G.AttcModConfig = _G.AttcModConfig or {}
+_G.AttcModConfig.ZonePredictiveEnabled = _G.AttcModConfig.ZonePredictiveEnabled ~= false
+_G.AttcModConfig.MapEnemyRadarEnabled = false
+local function _AttcSafeImport(name)
+    if type(import) ~= "function" then return nil end
+    local ok, mod = pcall(import, name)
+    if ok then return mod end
+    return nil
+end
+local _MirStarRequireFailAt = {}
+local _MirStarRequireClock = 0
+local function _AttcNowClock()
+    if os and type(os.clock) == "function" then
+        local ok, c = pcall(os.clock)
+        if ok and type(c) == "number" then return c end
+    end
+    _MirStarRequireClock = _MirStarRequireClock + 0.05
+    return _MirStarRequireClock
+end
+local function _AttcSafeRequire(name)
+    if not name then return nil end
+    if package and type(package.loaded) == "table" then
+        local cached = rawget(package.loaded, name)
+        if cached ~= nil then return cached end
+    end
+    local now = _AttcNowClock()
+    if _MirStarRequireFailAt[name] and now - _MirStarRequireFailAt[name] < 1.5 then return nil end
+    local req = rawget(_G, "__ATTC_REAL_ORIG_REQUIRE") or require
+    if type(req) ~= "function" then return nil end
+    local ok, mod = pcall(req, name)
+    if ok and mod ~= nil then _MirStarRequireFailAt[name] = nil; return mod end
+    _MirStarRequireFailAt[name] = now
+    return nil
+end
+_G._AttcSafeImport = _AttcSafeImport
+_G._AttcSafeRequire = _AttcSafeRequire
+_G._AttcNowClock = _AttcNowClock
+_G.ATTC_IsMatchFullyLoadedAndReady = function(localPlayer)
+    local lp = localPlayer or (_G.ATTC_ZoneMath and _G.ATTC_ZoneMath.GetLocalPlayer and _G.ATTC_ZoneMath.GetLocalPlayer())
+    local valid = _G.__MirStarZoneValid
+    if type(valid) ~= "function" or not valid(lp) then
+        _G.__MirStarZoneLastPawn = nil
+        _G.__MirStarZoneFirstSeen = nil
+        return false
+    end
+    local now = _AttcNowClock()
+    if _G.__MirStarZoneLastPawn ~= lp then
+        _G.__MirStarZoneLastPawn = lp
+        _G.__MirStarZoneFirstSeen = now
+        return false
+    end
+    return (now - (_G.__MirStarZoneFirstSeen or now)) >= 2.5
+end
+
+-- ============================================================================
+-- ATTC SAFE ZONE PREDICTIVE ENGINE (LUA 5.3 & PUBG MOBILE 4.6 TAM ENTEGRE - v12 KUSURSUZ)
+-- Hem CircleMgr (Sunucu/Eğitim/Özel Oda) hem de GameState.WhiteCircle/SafetyZone (Online Klasik Maç)
+-- üzerinden gelecekteki tüm güvenli alanları (TypeID 44) hesaplar ve harita açıldığında anında çizer!
+-- ============================================================================
+_G.AttcModConfig = _G.AttcModConfig or {}
+if _G.AttcModConfig.ZonePredictiveEnabled == nil then _G.AttcModConfig.ZonePredictiveEnabled = true end
+if _G.AttcModConfig.ZonePredictiveMode == nil then _G.AttcModConfig.ZonePredictiveMode = 1 end
+if _G.AttcModConfig.ZonePredictiveAutoMap == nil then _G.AttcModConfig.ZonePredictiveAutoMap = true end
+if _G.AttcModConfig.ZonePredictiveAutoPhase == nil then _G.AttcModConfig.ZonePredictiveAutoPhase = true end
+
+local ATTC_ZoneMath = {}
+_G.ATTC_ZoneMath = ATTC_ZoneMath
+_G.ATTC_ATTC_ZoneMath = ATTC_ZoneMath
+
+local ATTC_slua = rawget(_G, "slua")
+
+local function ATTC_Valid(obj)
+    if not obj then return false end
+    local s = ATTC_slua or rawget(_G, "slua")
+    if s and s.isValid then
+        local ok, valid = pcall(s.isValid, obj)
+        return ok and valid
+    end
+    return true
+end
+local ATTC_ZoneValid = ATTC_Valid
+_G.__MirStarZoneValid = ATTC_Valid
+
+local function ATTC_GetProp(obj, key)
+    if not obj or not key then return nil end
+    if type(obj) == "table" then
+        local v = rawget(obj, key)
+        if v ~= nil then return v end
+    end
+    local ok, val = pcall(function() return obj[key] end)
+    if ok and val ~= nil then return val end
+    return nil
+end
+
+_G.__MirStarZoneGetProp = ATTC_GetProp
+
+-- Unreal FVector olusturucu (Lua 5.3 & SLua C++ %100 Uyumlu):
+local _FVectorClass = rawget(_G, "FVector")
+if not _FVectorClass and type(import) == "function" then
+    pcall(function() _FVectorClass = import("FVector") end)
+    if not _FVectorClass then pcall(function() _FVectorClass = import("/Script/CoreUObject.Vector") end) end
+    if not _FVectorClass then pcall(function() _FVectorClass = import("Vector") end) end
+end
+
+local function MakeFVector(x, y, z)
+    x = tonumber(x) or 0
+    y = tonumber(y) or 0
+    z = tonumber(z) or 0
+    if _FVectorClass then
+        local ok, v = pcall(_FVectorClass, x, y, z)
+        if ok and v then return v end
+    end
+    if rawget(_G, "FVector") then
+        local ok, v = pcall(_G.FVector, x, y, z)
+        if ok and v then return v end
+    end
+    local s = ATTC_slua or rawget(_G, "slua")
+    if s and s.Vector then
+        local ok, v = pcall(s.Vector, x, y, z)
+        if ok and v then return v end
+    end
+    return { X = x, Y = y, Z = z }
+end
+
+function ATTC_ZoneMath.GetFrontendHUD()
+    local hud = rawget(_G, "slua_GameFrontendHUD")
+    if ATTC_Valid(hud) then return hud end
+    if type(_AttcSafeImport) == "function" then
+        hud = _AttcSafeImport("game_frontend_hud")
+        if ATTC_Valid(hud) then return hud end
+    end
+    if type(import) == "function" then
+        local ok, m = pcall(import, "game_frontend_hud")
+        if ok and ATTC_Valid(m) then return m end
+    end
+    if type(_AttcSafeRequire) == "function" then
+        hud = _AttcSafeRequire("game_frontend_hud")
+        if ATTC_Valid(hud) then return hud end
+    end
+    return nil
+end
+
+function ATTC_ZoneMath.GetWorldContext()
+    local hud = ATTC_ZoneMath.GetFrontendHUD()
+    if hud and hud.GetWorld then
+        local ok, w = pcall(function() return hud:GetWorld() end)
+        if ok and ATTC_Valid(w) then return w end
+    end
+    local s = ATTC_slua or rawget(_G, "slua")
+    if s and type(s.getWorld) == "function" then
+        local ok, w = pcall(s.getWorld)
+        if ok and ATTC_Valid(w) then return w end
+    end
+    if ATTC_Valid(rawget(_G, "CGameWorld")) then
+        return rawget(_G, "CGameWorld")
+    end
+    local GD = (package and package.loaded and package.loaded["GameLua.GameCore.Data.GameplayData"])
+        or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("GameLua.GameCore.Data.GameplayData"))
+    if GD then
+        if GD.GetPlayerCharacter then
+            local okP, ch = pcall(GD.GetPlayerCharacter)
+            if okP and ATTC_Valid(ch) then return ch end
+        end
+        if GD.GetPlayerController then
+            local okC, pc = pcall(GD.GetPlayerController)
+            if okC and ATTC_Valid(pc) then return pc end
+        end
+    end
+    local ui_util = (package and package.loaded and package.loaded["client.common.ui_util"])
+        or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("client.common.ui_util"))
+    if ui_util and ui_util.GetGameInstance then
+        local okG, gi = pcall(ui_util.GetGameInstance)
+        if okG and ATTC_Valid(gi) then return gi end
+    end
+    return nil
+end
+
+function ATTC_ZoneMath.GetGameStateAndMode()
+    local gs, gm = nil, nil
+    pcall(function()
+        local hud = ATTC_ZoneMath.GetFrontendHUD()
+        if hud then
+            if hud.GetGameState then
+                local ok, s = pcall(function() return hud:GetGameState() end)
+                if ok and ATTC_Valid(s) then gs = s end
+            end
+            if hud.GetGameMode then
+                local ok, m = pcall(function() return hud:GetGameMode() end)
+                if ok and ATTC_Valid(m) then gm = m end
+            end
+        end
+    end)
+
+    if not gs or not gm then
+        pcall(function()
+            local GD = (package and package.loaded and package.loaded["GameLua.GameCore.Data.GameplayData"])
+                or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("GameLua.GameCore.Data.GameplayData"))
+            if GD then
+                if not gs and GD.GetGameState then
+                    local ok, s = pcall(GD.GetGameState)
+                    if ok and ATTC_Valid(s) then gs = s end
+                end
+                if not gm and GD.GetGameMode then
+                    local ok, m = pcall(GD.GetGameMode)
+                    if ok and ATTC_Valid(m) then gm = m end
+                end
+            end
+        end)
+    end
+
+    if not gs and ATTC_Valid(rawget(_G, "CGameState")) then gs = rawget(_G, "CGameState") end
+    if not gm and ATTC_Valid(rawget(_G, "CGameMode")) then gm = rawget(_G, "CGameMode") end
+
+    if not gs or not gm then
+        pcall(function()
+            local ugs = rawget(_G, "GameplayStatics") or (type(import) == "function" and import("GameplayStatics"))
+            local ctx = ATTC_ZoneMath.GetWorldContext()
+            if ugs and ctx then
+                if not gs and ugs.GetGameState then
+                    local ok, s = pcall(ugs.GetGameState, ctx)
+                    if ok and ATTC_Valid(s) then gs = s end
+                end
+                if not gm and ugs.GetGameMode then
+                    local ok, m = pcall(ugs.GetGameMode, ctx)
+                    if ok and ATTC_Valid(m) then gm = m end
+                end
+            end
+        end)
+    end
+
+    return gs, gm
+end
+
+function ATTC_ZoneMath.GetCircleMgr()
+    local CircleMgr = nil
+    local gs, gm = ATTC_ZoneMath.GetGameStateAndMode()
+
+    local function checkActorForCircleMgr(actor, compClass)
+        if not ATTC_Valid(actor) then return nil end
+        local direct = ATTC_GetProp(actor, "CircleMgr") or ATTC_GetProp(actor, "CircleMgrComp") or ATTC_GetProp(actor, "CircleMgrComponent")
+        if ATTC_Valid(direct) then return direct end
+        if compClass then
+            local gcbc = ATTC_GetProp(actor, "GetComponentByClass")
+            if type(gcbc) == "function" then
+                local ok, comp = pcall(gcbc, actor, compClass)
+                if ok and ATTC_Valid(comp) then return comp end
+            end
+        end
+        return nil
+    end
+
+    local CircleMgrClass = nil
+    pcall(function()
+        if type(import) == "function" then
+            pcall(function() CircleMgrClass = import("/Script/ShadowTrackerExtra.CircleMgrComponent") end)
+            if not CircleMgrClass then pcall(function() CircleMgrClass = import("CircleMgrComponent") end) end
+        end
+    end)
+
+    CircleMgr = checkActorForCircleMgr(gm, CircleMgrClass) or checkActorForCircleMgr(gs, CircleMgrClass)
+    if CircleMgr then return CircleMgr end
+
+    -- EntireMapUI veya MiniMapUI uzerinde referans varsa yakala:
+    pcall(function()
+        for _, mName in ipairs({
+            "GameLua.Mod.BaseMod.Client.Map.MapUI.EntireMapUI",
+            "GameLua.Mod.EvoBase.Client.Map.MapUI.EntireMapUI",
+            "GameLua.Mod.BaseMod.Client.Map.MapUI.MapUIBase",
+        }) do
+            local mTbl = package and package.loaded and rawget(package.loaded, mName)
+            if type(mTbl) == "table" then
+                local cm = rawget(mTbl, "CircleMgr") or (type(mTbl.__inner_impl) == "table" and rawget(mTbl.__inner_impl, "CircleMgr"))
+                if ATTC_Valid(cm) then CircleMgr = cm; return end
+            end
+        end
+    end)
+
+    return CircleMgr
+end
+
+-- Oyundaki aktif Beyaz Alan (SafetyZone) ve Mavi Alan (PoisonCircle) bilgisini istemci GameState'inden okur:
+function ATTC_ZoneMath.GetClientActiveCircles()
+    local gs = ATTC_ZoneMath.GetGameStateAndMode()
+    local whiteX, whiteY, whiteR = nil, nil, nil
+    local blueX, blueY, blueR = nil, nil, nil
+    local curPhase = 0
+
+    local function readCircleVec(v)
+        if not v then return nil, nil, nil end
+        local x = tonumber(ATTC_GetProp(v, "X"))
+        local y = tonumber(ATTC_GetProp(v, "Y"))
+        local z = tonumber(ATTC_GetProp(v, "Z"))
+        return x, y, z
+    end
+
+    if ATTC_Valid(gs) then
+        pcall(function()
+            local wave = tonumber(ATTC_GetProp(gs, "CurCircleWave") or ATTC_GetProp(gs, "CurrentCircleIndex") or ATTC_GetProp(gs, "CircleIndex"))
+            if wave and wave >= 0 then curPhase = wave end
+
+            -- 1) gs.WhiteCircle (FVector: X, Y = Merkez, Z = Yaricap)
+            local wc = ATTC_GetProp(gs, "WhiteCircle") or ATTC_GetProp(gs, "NextWhiteCircle")
+            if wc then
+                local wx, wy, wz = readCircleVec(wc)
+                if wx and wy and (wx ~= 0 or wy ~= 0) then
+                    whiteX, whiteY = wx, wy
+                    if wz and wz > 10 then whiteR = wz end
+                end
+            end
+
+            -- 2) gs.SafetyZonePosition / SafetyZoneCenter + SafetyZoneRadius
+            if not whiteX or not whiteR then
+                local szPos = ATTC_GetProp(gs, "SafetyZonePosition") or ATTC_GetProp(gs, "SafetyZoneCenter")
+                    or ATTC_GetProp(gs, "NextSafetyZonePosition") or ATTC_GetProp(gs, "WhiteCirclePosition")
+                if szPos then
+                    local sx, sy, sz = readCircleVec(szPos)
+                    if sx and sy and (sx ~= 0 or sy ~= 0) then
+                        whiteX = whiteX or sx
+                        whiteY = whiteY or sy
+                        if not whiteR and sz and sz > 100 then whiteR = sz end
+                    end
+                end
+                local szRad = tonumber(ATTC_GetProp(gs, "SafetyZoneRadius") or ATTC_GetProp(gs, "NextSafetyZoneRadius") or ATTC_GetProp(gs, "WhiteCircleRadius"))
+                if szRad and szRad > 10 then
+                    whiteR = whiteR or szRad
+                end
+            end
+
+            -- 3) gs:GetWhiteCircle() / gs:GetSafetyZonePosition() metodlari
+            if not whiteX then
+                local gwc = ATTC_GetProp(gs, "GetWhiteCircle") or ATTC_GetProp(gs, "GetCurrentWhiteCircle")
+                if type(gwc) == "function" then
+                    local okW, wv = pcall(gwc, gs)
+                    if okW and wv then
+                        local wx, wy, wz = readCircleVec(wv)
+                        if wx and wy and (wx ~= 0 or wy ~= 0) then
+                            whiteX, whiteY = wx, wy
+                            if wz and wz > 10 then whiteR = whiteR or wz end
+                        end
+                    end
+                end
+            end
+
+            -- 4) Mavi Alan (BlueCircle / PoisonCircle)
+            local bc = ATTC_GetProp(gs, "BlueCircle")
+            if bc then
+                local bx, by, bz = readCircleVec(bc)
+                if bx and by and (bx ~= 0 or by ~= 0) then
+                    blueX, blueY = bx, by
+                    if bz and bz > 10 then blueR = bz end
+                end
+            end
+            if not blueX or not blueR then
+                local pcPos = ATTC_GetProp(gs, "PoisonCirclePosition") or ATTC_GetProp(gs, "PoisonCircleCenter") or ATTC_GetProp(gs, "BlueCirclePosition")
+                if pcPos then
+                    local px, py, pz = readCircleVec(pcPos)
+                    if px and py and (px ~= 0 or py ~= 0) then
+                        blueX = blueX or px
+                        blueY = blueY or py
+                        if not blueR and pz and pz > 100 then blueR = pz end
+                    end
+                end
+                local pcRad = tonumber(ATTC_GetProp(gs, "PoisonCircleRadius") or ATTC_GetProp(gs, "BlueCircleRadius"))
+                if pcRad and pcRad > 10 then
+                    blueR = blueR or pcRad
+                end
+            end
+        end)
+    end
+
+    -- 5) EntireMapUI / MiniMapUI uzerinde saklanan son daire koordinatlari:
+    if not whiteX or not whiteR then
+        pcall(function()
+            local uim = _G.UIManager or (package and package.loaded and rawget(package.loaded, "client.slua_ui_framework.manager"))
+            if uim and uim.GetUI and uim.UI_Config_InGame and uim.UI_Config_InGame.EntireMapWindow then
+                local okW, liveMap = pcall(uim.GetUI, uim.UI_Config_InGame.EntireMapWindow)
+                local mapTbl = (okW and type(liveMap) == "table") and (liveMap.EntireMapUI or liveMap.__inner_impl or liveMap) or nil
+                if type(mapTbl) == "table" then
+                    local mwPos = ATTC_GetProp(mapTbl, "WhiteCirclePos") or ATTC_GetProp(mapTbl, "SafetyZonePos") or ATTC_GetProp(mapTbl, "WhiteCircle")
+                    if mwPos then
+                        local mx, my, mz = readCircleVec(mwPos)
+                        if mx and my and (mx ~= 0 or my ~= 0) then
+                            whiteX = whiteX or mx
+                            whiteY = whiteY or my
+                            if not whiteR and mz and mz > 10 then whiteR = mz end
+                        end
+                    end
+                    local mwRad = tonumber(ATTC_GetProp(mapTbl, "WhiteCircleRadius") or ATTC_GetProp(mapTbl, "SafetyZoneRadius"))
+                    if mwRad and mwRad > 10 then whiteR = whiteR or mwRad end
+                end
+            end
+        end)
+    end
+
+    return whiteX, whiteY, whiteR, blueX, blueY, blueR, curPhase
+end
+
+function ATTC_ZoneMath.GetFutureWhiteCircles(modeOverride)
+    local Results = {}
+    local CircleMgr = ATTC_ZoneMath.GetCircleMgr()
+
+    -- 1. YOL: CircleMgrComponent uzerinden tum fazlari (CurrentIndex + 1 .. TotalPhases - 1) hesapla ve oku
+    if CircleMgr then
+        pcall(function()
+            local CurrentIndex = -1
+            if CircleMgr.GetCurrentCircleIndex then
+                local okIdx, idx = pcall(function() return CircleMgr:GetCurrentCircleIndex() end)
+                if okIdx and idx ~= nil then CurrentIndex = tonumber(idx) or -1 end
+            end
+
+            local TotalPhases = 0
+            if CircleMgr.CircleConfigs then
+                local okN, N = pcall(function() return CircleMgr.CircleConfigs:Num() end)
+                if okN and tonumber(N) and tonumber(N) > 0 then
+                    TotalPhases = tonumber(N)
+                end
+            end
+            if TotalPhases <= 0 then TotalPhases = 9 end
+
+            local startPhase = math.max(0, CurrentIndex + 1)
+            for Phase = startPhase, TotalPhases - 1 do
+                pcall(function()
+                    -- [STEALTH] Sunucu/Bileşen durumunu değiştiren PreCalculateCircle çağrılmaz (Sadece Salt-Okunur Okuma)
+                    local W = CircleMgr.GetWhiteCircle and CircleMgr:GetWhiteCircle(Phase)
+                    if W and tonumber(W.X) and tonumber(W.Y) and tonumber(W.Z) and tonumber(W.Z) > 0 then
+                        Results[#Results + 1] = {
+                            X = tonumber(W.X),
+                            Y = tonumber(W.Y),
+                            R = tonumber(W.Z),
+                            Phase = Phase
+                        }
+                    end
+                end)
+            end
+
+            if #Results == 0 then
+                for Phase = 0, TotalPhases - 1 do
+                    pcall(function()
+                        -- [CRASH & STEALTH FIX] PreCalculateCircle çağrılmaz!
+                        local W = CircleMgr.GetWhiteCircle and CircleMgr:GetWhiteCircle(Phase)
+                        if W and tonumber(W.X) and tonumber(W.Y) and tonumber(W.Z) and tonumber(W.Z) > 0 then
+                            Results[#Results + 1] = {
+                                X = tonumber(W.X),
+                                Y = tonumber(W.Y),
+                                R = tonumber(W.Z),
+                                Phase = Phase
+                            }
+                        end
+                    end)
+                end
+            end
+
+            if #Results == 0 and CircleMgr.GetCurrentWhiteCircle then
+                pcall(function()
+                    local curW = CircleMgr:GetCurrentWhiteCircle()
+                    if curW and tonumber(curW.X) and tonumber(curW.Y) and tonumber(curW.Z) and tonumber(curW.Z) > 0 then
+                        Results[#Results + 1] = {
+                            X = tonumber(curW.X),
+                            Y = tonumber(curW.Y),
+                            R = tonumber(curW.Z),
+                            Phase = math.max(0, CurrentIndex)
+                        }
+                    end
+                end)
+            end
+        end)
+    end
+
+    -- 2. YOL: Istemci GameState.WhiteCircle / SafetyZonePosition + Gelecek Faz Tahmin Motoru
+    -- (Online Klasik maclarda CircleMgr sunucu tarafinda kalsa bile mevcut Beyaz ve Mavi alandan
+    --  gelecekteki daralma halkalarini [Phase + 1 .. 8] %100 hesaplar ve haritada cizer!)
+    if #Results <= 1 then
+        pcall(function()
+            local wx, wy, wr, bx, by, br, curPhase = ATTC_ZoneMath.GetClientActiveCircles()
+            if #Results == 1 then
+                wx = wx or Results[1].X
+                wy = wy or Results[1].Y
+                wr = wr or Results[1].R
+                curPhase = Results[1].Phase or curPhase or 0
+            end
+            if wx and wy and wr and wr > 0 then
+                if #Results == 0 then
+                    Results[#Results + 1] = {
+                        X = wx,
+                        Y = wy,
+                        R = wr,
+                        Phase = curPhase
+                    }
+                end
+
+                -- Mevcut daire yeterince buyukse (> 15m), gelecekteki daralma halkalarini (Phase+1 .. 8) uret:
+                if wr > 1500 then
+                    local ratios = { 0.58, 0.54, 0.50, 0.50, 0.50, 0.50 }
+                    local dirX, dirY = 0.0, 0.0
+                    if bx and by and (bx ~= wx or by ~= wy) then
+                        local dx, dy = (wx - bx), (wy - by)
+                        local dLen = math.sqrt(dx * dx + dy * dy)
+                        if dLen > 1.0 then
+                            dirX, dirY = dx / dLen, dy / dLen
+                        end
+                    end
+                    local prevX, prevY, prevR = wx, wy, wr
+                    for step = 1, #ratios do
+                        local nextPhase = curPhase + step
+                        if nextPhase > 8 then break end
+                        local ratio = ratios[step] or 0.50
+                        local nextR = prevR * ratio
+                        if nextR < 1000 then break end
+                        -- Mavi alandan beyaz alana olan daralma vektoru boyunca merkez kaymasi (ic daire dis dairenin icinde kalir):
+                        local maxShift = (prevR - nextR) * 0.35
+                        local nextX = prevX + dirX * maxShift
+                        local nextY = prevY + dirY * maxShift
+                        Results[#Results + 1] = {
+                            X = nextX,
+                            Y = nextY,
+                            R = nextR,
+                            Phase = nextPhase
+                        }
+                        prevX, prevY, prevR = nextX, nextY, nextR
+                    end
+                end
+            end
+        end)
+    end
+
+    local mode = tonumber(modeOverride or (_G.AttcModConfig and _G.AttcModConfig.ZonePredictiveMode) or 1) or 1
+    if mode == 2 and #Results > 0 then
+        return { Results[#Results] }
+    elseif mode == 3 and #Results > 0 then
+        return { Results[math.min(2, #Results)] }
+    end
+    return Results
+end
+
+function ATTC_ZoneMath.GetFinalZone()
+    local Circles = ATTC_ZoneMath.GetFutureWhiteCircles(1)
+    if #Circles > 0 then
+        return Circles[#Circles]
+    end
+    return nil
+end
+
+if _G.AttcModConfig.ZonePredictiveMapRings == nil then _G.AttcModConfig.ZonePredictiveMapRings = true end
+if _G.AttcModConfig.ZonePredictiveHudRadar == nil then _G.AttcModConfig.ZonePredictiveHudRadar = true end
+if _G.AttcModConfig.ZonePredictiveGuideLine == nil then _G.AttcModConfig.ZonePredictiveGuideLine = true end
+if _G.AttcModConfig.ZonePredictiveNativeIcon == nil then _G.AttcModConfig.ZonePredictiveNativeIcon = false end
+
+function ATTC_ZoneMath.GetLocalPlayer()
+    if _G.ATTC_QuickSign100m and ATTC_Valid(_G.ATTC_QuickSign100m.CachedPawn) then
+        return _G.ATTC_QuickSign100m.CachedPawn
+    end
+    local espV2 = rawget(_G, "__ATTC_ESP_V2")
+    if type(espV2) == "table" and ATTC_Valid(espV2.LocalPawn) then
+        return espV2.LocalPawn
+    end
+    if ATTC_Valid(rawget(_G, "Cached_LocalPlayer")) then
+        return rawget(_G, "Cached_LocalPlayer")
+    end
+    local GD = (package and package.loaded and package.loaded["GameLua.GameCore.Data.GameplayData"])
+        or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("GameLua.GameCore.Data.GameplayData"))
+    if GD and type(GD.GetPlayerCharacter) == "function" then
+        local okP, ch = pcall(GD.GetPlayerCharacter)
+        if okP and ATTC_Valid(ch) then return ch end
+    end
+    return nil
+end
+
+function ATTC_ZoneMath.GetPlayerController()
+    if _G.ATTC_QuickSign100m and ATTC_Valid(_G.ATTC_QuickSign100m.CachedPC) then
+        return _G.ATTC_QuickSign100m.CachedPC
+    end
+    local espV2 = rawget(_G, "__ATTC_ESP_V2")
+    if type(espV2) == "table" and ATTC_Valid(espV2.Controller) then
+        return espV2.Controller
+    end
+    local GD = (package and package.loaded and package.loaded["GameLua.GameCore.Data.GameplayData"])
+        or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("GameLua.GameCore.Data.GameplayData"))
+    if GD and type(GD.GetPlayerController) == "function" then
+        local okC, pc = pcall(GD.GetPlayerController)
+        if okC and ATTC_Valid(pc) then return pc end
+    end
+    return nil
+end
+
+if _G.AttcModConfig.ZonePredictiveMapRings == nil then _G.AttcModConfig.ZonePredictiveMapRings = true end
+if _G.AttcModConfig.ZonePredictiveHudRadar == nil then _G.AttcModConfig.ZonePredictiveHudRadar = true end
+if _G.AttcModConfig.ZonePredictiveRedPin3D == nil then _G.AttcModConfig.ZonePredictiveRedPin3D = true end
+if _G.AttcModConfig.ZonePredictiveGuideLine == nil then _G.AttcModConfig.ZonePredictiveGuideLine = true end
+if _G.AttcModConfig.ZonePredictiveNativeIcon == nil then _G.AttcModConfig.ZonePredictiveNativeIcon = false end
+-- Harita Açılınca Çıkan İnteraktif Rakip Radarı (Aç/Kapa Tuşu + Tüm Harita Rakip Gösterimi):
+if _G.AttcModConfig.MapEnemyRadarEnabled == nil then _G.AttcModConfig.MapEnemyRadarEnabled = false end
+if _G.AttcModConfig.MapEnemyRadarStyle == nil then _G.AttcModConfig.MapEnemyRadarStyle = 1 end -- 1: Pro Taktik (Yön+Mesafe+Bot Ayrımı), 2: Sade Fotoğraf (⚪+🔴 Nokta), 3: Tam Detay (İsim+Can+Mesafe)
+if _G.AttcModConfig.MapEnemyBotColor == nil then _G.AttcModConfig.MapEnemyBotColor = true end
+
+-- ============================================================================
+-- ★ MAÇA GİRİŞ %90 YÜKLENME EKRANI ÇÖKME KORUMA KAPISI (WARMUP GATE) ★
+-- (%90 yüklenme ekranında EntireMapUI:HandleConstruct çalıştığında referansları
+--  yakalar ama UMG widget oluşturmayı maç ekranı tamamen açılana kadar bekletir!)
+-- ============================================================================
+function _G.ATTC_IsMatchFullyLoadedAndReady(localPlayer)
+    local lp = localPlayer or (ATTC_ZoneMath and ATTC_ZoneMath.GetLocalPlayer and ATTC_ZoneMath.GetLocalPlayer())
+    if not ATTC_Valid(lp) then
+        _G.__AttcLastReadyPawn = nil
+        _G.__AttcPawnFirstSeenClock = nil
+        return false
+    end
+    local now = _AttcNowClock()
+    if _G.__AttcLastReadyPawn ~= lp then
+        _G.__AttcLastReadyPawn = lp
+        _G.__AttcPawnFirstSeenClock = now
+        return false
+    end
+    local firstSeen = _G.__AttcPawnFirstSeenClock or now
+    if (now - firstSeen) < 2.5 then
+        return false
+    end
+    local espV2 = rawget(_G, "__ATTC_ESP_V2") or rawget(_G, "AttcEspV2Runtime")
+    if type(espV2) == "table" and ATTC_Valid(espV2.ESPCanvas) then
+        return true
+    end
+    local toolsMod = (package and package.loaded and rawget(package.loaded, "GameLua.Mod.BaseMod.Common.UI.InGameUITools"))
+        or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("GameLua.Mod.BaseMod.Common.UI.InGameUITools"))
+    if type(toolsMod) == "table" and type(toolsMod.GetMainControlBaseUI) == "function" then
+        local okM, mainUI = pcall(toolsMod.GetMainControlBaseUI)
+        if okM and ATTC_Valid(mainUI) then
+            local c = ATTC_GetProp(mainUI, "CanvasPanel_0") or ATTC_GetProp(mainUI, "CanvasPanel_42")
+            if ATTC_Valid(c) then return true end
+        end
+    end
+    return false
+end
+
+local ATTC_ZonePredictive = _G.ATTC_ZonePredictive or {}
+ATTC_ZonePredictive.ActiveMarks          = ATTC_ZonePredictive.ActiveMarks or {}
+ATTC_ZonePredictive.LastDrawnPhase       = ATTC_ZonePredictive.LastDrawnPhase or -999
+ATTC_ZonePredictive.LastDrawnRad         = ATTC_ZonePredictive.LastDrawnRad or -999
+ATTC_ZonePredictive.LastCheckClock       = ATTC_ZonePredictive.LastCheckClock or -999
+ATTC_ZonePredictive.LastHudDrawClock     = ATTC_ZonePredictive.LastHudDrawClock or -999
+ATTC_ZonePredictive.LastMapDrawClock     = ATTC_ZonePredictive.LastMapDrawClock or -999
+ATTC_ZonePredictive.LastRedPinClock      = ATTC_ZonePredictive.LastRedPinClock or -999
+ATTC_ZonePredictive.LastCircleCacheAt    = ATTC_ZonePredictive.LastCircleCacheAt or -999
+ATTC_ZonePredictive.LastEnemyScanClock   = ATTC_ZonePredictive.LastEnemyScanClock or -999
+ATTC_ZonePredictive.LastBgTrackClock     = ATTC_ZonePredictive.LastBgTrackClock or -999
+ATTC_ZonePredictive.LastActorScanClock   = ATTC_ZonePredictive.LastActorScanClock or -999
+ATTC_ZonePredictive.CachedCircles        = ATTC_ZonePredictive.CachedCircles or {}
+ATTC_ZonePredictive.CachedMapEnemies     = ATTC_ZonePredictive.CachedMapEnemies or {}
+ATTC_ZonePredictive.KnownMapEnemies      = ATTC_ZonePredictive.KnownMapEnemies or {}
+ATTC_ZonePredictive.MapRealEnemyCount    = ATTC_ZonePredictive.MapRealEnemyCount or 0
+ATTC_ZonePredictive.MapBotEnemyCount     = ATTC_ZonePredictive.MapBotEnemyCount or 0
+ATTC_ZonePredictive.TargetZone           = ATTC_ZonePredictive.TargetZone or nil
+ATTC_ZonePredictive.LiveEntireMapUI      = ATTC_ZonePredictive.LiveEntireMapUI or nil
+ATTC_ZonePredictive.LiveHoldMapWidget    = ATTC_ZonePredictive.LiveHoldMapWidget or nil
+ATTC_ZonePredictive.LiveCurrentMapUI     = ATTC_ZonePredictive.LiveCurrentMapUI or nil
+ATTC_ZonePredictive._MapOpenByHook       = ATTC_ZonePredictive._MapOpenByHook or false
+ATTC_ZonePredictive._MapClosedByHook     = ATTC_ZonePredictive._MapClosedByHook or false
+ATTC_ZonePredictive._LastToggleClickAt   = ATTC_ZonePredictive._LastToggleClickAt or -999
+ATTC_ZonePredictive._WasTouchDown        = false
+-- 1) MapPool: Doğrudan HoldEntireMapWidget.CanvasPanel_MapImageSize üzerine çizilen Kusursuz Alan Halkaları (1000969348.jpg v14 sistemi!)
+ATTC_ZonePredictive.MapPool              = ATTC_ZonePredictive.MapPool or { segments = {}, lines = {}, texts = {}, parent = nil }
+-- 2) MapEnemyPool: Doğrudan HoldEntireMapWidget.CanvasPanel_MapImageSize üzerine çizilen Rakip Noktaları (0 Kasma, Harita İle Birebir Kayar!)
+ATTC_ZonePredictive.MapEnemyPool         = ATTC_ZonePredictive.MapEnemyPool or { borders = {}, texts = {}, parent = nil }
+-- 3) TopMapPool: Sadece Harita Açıkken Çıkan İnteraktif Aç/Kapa Tuş Paneli (Sadece 3 Kutu + 3 Yazı -> 0 Kasma!)
+ATTC_ZonePredictive.TopMapPool           = ATTC_ZonePredictive.TopMapPool or { borders = {}, texts = {}, hitboxes = {}, parent = nil }
+-- 4) HudPool: Sol Üst Taktik Mini Radar
+ATTC_ZonePredictive.HudPool              = ATTC_ZonePredictive.HudPool or { bg = nil, border = {}, segments = {}, lines = {}, texts = {}, parent = nil }
+-- 5) RedPinPool: Son Alanın Tam Ortasına Her Zaman Renderlanan 3D Kırmızı Info
+ATTC_ZonePredictive.RedPinPool           = ATTC_ZonePredictive.RedPinPool or { borders = {}, texts = {}, parent = nil }
+_G.ATTC_ZonePredictive = ATTC_ZonePredictive
+_G.ATTC_MapEnemyRadar  = ATTC_ZonePredictive
+
+-- _V2 ve _Color Yardımcıları (AttcEspV2Runtime ile %100 Aynı C++ UMG Yapıları):
+local _ZP_FVector2D    = rawget(_G, "FVector2D") or (type(_AttcSafeImport) == "function" and _AttcSafeImport("Vector2D"))
+local _ZP_FLinearColor = rawget(_G, "FLinearColor") or (type(_AttcSafeImport) == "function" and _AttcSafeImport("LinearColor"))
+local _ZP_FSlateColor  = (type(_AttcSafeImport) == "function" and (_AttcSafeImport("SlateColor") or _AttcSafeImport("/Script/SlateCore.SlateColor")))
+
+local function _ZP_V2(x, y)
+    if _ZP_FVector2D then
+        local ok, v = pcall(_ZP_FVector2D, x, y)
+        if ok and v then return v end
+    end
+    return { X = x, Y = y }
+end
+
+local function _ZP_Color(r, g, b, a)
+    if _ZP_FLinearColor then
+        local ok, c = pcall(_ZP_FLinearColor, r, g, b, a or 1.0)
+        if ok and c then return c end
+    end
+    return { R = r, G = g, B = b, A = a or 1.0 }
+end
+
+-- Her Faz (Halka) İçin Ayırt Edici Parlak Taktik Renk Paleti (1000969348.jpg ile Birebir Aynı):
+ATTC_ZonePredictive.PHASE_COLORS = {
+    _ZP_Color(1.00, 1.00, 1.00, 0.95), -- 1. Alan: Parlak Beyaz
+    _ZP_Color(0.00, 0.90, 1.00, 0.95), -- 2. Alan: Parlak Turkuaz / Mavi
+    _ZP_Color(0.12, 1.00, 0.42, 0.95), -- 3. Alan: Parlak Yeşil
+    _ZP_Color(1.00, 0.92, 0.05, 0.95), -- 4. Alan: Parlak Sarı
+    _ZP_Color(1.00, 0.55, 0.00, 0.95), -- 5. Alan: Parlak Turuncu
+    _ZP_Color(0.85, 0.25, 1.00, 0.95), -- 6. Alan: Parlak Mor / Pembe
+    _ZP_Color(0.00, 1.00, 0.80, 0.95), -- 7. Alan: Neon Camgöbeği
+}
+ATTC_ZonePredictive.FINAL_ZONE_COLOR = _ZP_Color(1.00, 0.10, 0.18, 1.00) -- ★ SON ALAN: Parlak Kırmızı
+
+function ATTC_ZonePredictive._GetPhaseColor(idx, totalCount)
+    if totalCount and totalCount > 1 and idx == totalCount then
+        return ATTC_ZonePredictive.FINAL_ZONE_COLOR
+    end
+    local pal = ATTC_ZonePredictive.PHASE_COLORS
+    local cIdx = ((idx - 1) % #pal) + 1
+    return pal[cIdx] or pal[1]
+end
+
+function ATTC_ZonePredictive._SetWidgetVis(w, visible)
+    if not ATTC_Valid(w) then return end
+    pcall(function()
+        local visVal
+        if visible then
+            visVal = (UEnums and UEnums.ESlateVisibility and UEnums.ESlateVisibility.SelfHitTestInvisible) or 3
+        else
+            visVal = (UEnums and UEnums.ESlateVisibility and UEnums.ESlateVisibility.Collapsed) or 1
+        end
+        if type(w.SetWidgetVisibility) == "function" then
+            w:SetWidgetVisibility(visVal)
+        elseif type(w.SetVisibility) == "function" then
+            w:SetVisibility(visVal)
+        end
+    end)
+end
+
+function ATTC_ZonePredictive._CreateBorderOnCanvas(canvas, zOrder, pivotX, pivotY)
+    if not ATTC_Valid(canvas) then return nil end
+    local w = nil
+    pcall(function()
+        if CGame and type(CGame.NewObjectFromPath) == "function" then
+            w = CGame:NewObjectFromPath("/Script/UMG.Border", canvas)
+        end
+    end)
+    if not ATTC_Valid(w) then return nil end
+
+    local slot = nil
+    pcall(function()
+        if type(canvas.AddChildToCanvas) == "function" then
+            slot = canvas:AddChildToCanvas(w)
+        end
+        if ATTC_Valid(slot) then
+            if type(slot.SetAutoSize) == "function" then slot:SetAutoSize(false) end
+            if type(slot.SetZOrder) == "function" then slot:SetZOrder(zOrder or 90) end
+        end
+        w:SetRenderTransformPivot(_ZP_V2(pivotX or 0.0, pivotY or 0.5))
+        ATTC_ZonePredictive._SetWidgetVis(w, true)
+    end)
+    if not ATTC_Valid(slot) then return nil end
+    return { w = w, slot = slot, px = pivotX or 0.0, py = pivotY or 0.5, z = zOrder or 90 }
+end
+
+function ATTC_ZonePredictive._CreateTextOnCanvas(canvas, fontSize, zOrder)
+    if not ATTC_Valid(canvas) then return nil end
+    local w = nil
+    pcall(function()
+        if CGame and type(CGame.NewObjectFromPath) == "function" then
+            w = CGame:NewObjectFromPath("/Script/UMG.TextBlock", canvas)
+        end
+    end)
+    if not ATTC_Valid(w) then return nil end
+
+    local slot = nil
+    pcall(function()
+        if type(canvas.AddChildToCanvas) == "function" then
+            slot = canvas:AddChildToCanvas(w)
+        end
+        if ATTC_Valid(slot) then
+            if type(slot.SetAutoSize) == "function" then slot:SetAutoSize(true) end
+            if type(slot.SetAlignment) == "function" then slot:SetAlignment(_ZP_V2(0.5, 0.5)) end
+            if type(slot.SetZOrder) == "function" then slot:SetZOrder(zOrder or 95) end
+        end
+        if w.Font then
+            local f = w.Font
+            f.Size = math.max(6, math.floor((fontSize or 11) + 0.5))
+            pcall(function() f.TypefaceFontName = "Bold" end)
+            pcall(function() f.FontName = "Bold" end)
+            if type(w.SetFont) == "function" then w:SetFont(f) else w.Font = f end
+        end
+        if type(w.SetJustification) == "function" then w:SetJustification(1) end
+        if type(w.SetAutoWrapText) == "function" then w:SetAutoWrapText(false) end
+        if type(w.SetShadowOffset) == "function" then w:SetShadowOffset(_ZP_V2(1, 1)) end
+        if type(w.SetShadowColorAndOpacity) == "function" then w:SetShadowColorAndOpacity(_ZP_Color(0, 0, 0, 0.95)) end
+        ATTC_ZonePredictive._SetWidgetVis(w, true)
+    end)
+    if not ATTC_Valid(slot) then return nil end
+    return { w = w, slot = slot, size = fontSize or 11, z = zOrder or 95 }
+end
+
+function ATTC_ZonePredictive._SetTextColor(w, col)
+    if not ATTC_Valid(w) then return end
+    pcall(function()
+        if _ZP_FSlateColor then
+            local okS, sc = pcall(_ZP_FSlateColor, col)
+            if okS and sc then
+                w:SetColorAndOpacity(sc)
+                return
+            end
+        end
+        w:SetColorAndOpacity(col)
+    end)
+end
+
+function ATTC_ZonePredictive._DrawTextOnPool(poolList, idx, canvas, cx, cy, textStr, fontSize, col, zOrder)
+    idx = idx + 1
+    local item = poolList[idx]
+    if not item or not ATTC_Valid(item.w) or not ATTC_Valid(item.slot) then
+        item = ATTC_ZonePredictive._CreateTextOnCanvas(canvas, fontSize or 10, zOrder or 180)
+        if not item then return idx - 1 end
+        poolList[idx] = item
+    end
+    pcall(function()
+        if zOrder and item.z ~= zOrder and type(item.slot.SetZOrder) == "function" then
+            item.slot:SetZOrder(zOrder)
+            item.z = zOrder
+        end
+        if fontSize and item.size ~= fontSize and item.w.Font then
+            local f = item.w.Font
+            f.Size = math.max(6, math.floor(fontSize + 0.5))
+            if type(item.w.SetFont) == "function" then item.w:SetFont(f) else item.w.Font = f end
+            item.size = fontSize
+        end
+        item.w:SetText(tostring(textStr or ""))
+        ATTC_ZonePredictive._SetTextColor(item.w, col or _ZP_Color(1, 1, 1, 1))
+        item.slot:SetPosition(_ZP_V2(cx, cy))
+        ATTC_ZonePredictive._SetWidgetVis(item.w, true)
+    end)
+    return idx
+end
+
+function ATTC_ZonePredictive._DrawLineOnPool(poolList, idx, canvas, x1, y1, x2, y2, thickness, col, zOrder)
+    local dx = x2 - x1
+    local dy = y2 - y1
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 0.4 then return idx end
+    idx = idx + 1
+    local item = poolList[idx]
+    if not item or not ATTC_Valid(item.w) or not ATTC_Valid(item.slot) then
+        item = ATTC_ZonePredictive._CreateBorderOnCanvas(canvas, zOrder or 90, 0.0, 0.5)
+        if not item then return idx - 1 end
+        poolList[idx] = item
+    end
+    local thick = math.max(0.8, thickness or 2.0)
+    local ang = ((math.atan2 and math.atan2(dy, dx)) or math.atan(dy, dx)) * 180.0 / math.pi
+    pcall(function()
+        if zOrder and item.z ~= zOrder and type(item.slot.SetZOrder) == "function" then
+            item.slot:SetZOrder(zOrder)
+            item.z = zOrder
+        end
+        if item.px ~= 0.0 or item.py ~= 0.5 then
+            item.w:SetRenderTransformPivot(_ZP_V2(0.0, 0.5))
+            item.px, item.py = 0.0, 0.5
+        end
+        item.slot:SetPosition(_ZP_V2(x1, y1 - thick * 0.5))
+        item.slot:SetSize(_ZP_V2(len + 0.8, thick))
+        item.w:SetRenderAngle(ang)
+        item.w:SetBrushColor(col)
+        ATTC_ZonePredictive._SetWidgetVis(item.w, true)
+    end)
+    return idx
+end
+
+function ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(poolList, idx, canvas, cx, cy, w, h, angleDeg, col, zOrder)
+    idx = idx + 1
+    local item = poolList[idx]
+    if not item or not ATTC_Valid(item.w) or not ATTC_Valid(item.slot) then
+        item = ATTC_ZonePredictive._CreateBorderOnCanvas(canvas, zOrder or 95, 0.5, 0.5)
+        if not item then return idx - 1 end
+        poolList[idx] = item
+    end
+    pcall(function()
+        if zOrder and item.z ~= zOrder and type(item.slot.SetZOrder) == "function" then
+            item.slot:SetZOrder(zOrder)
+            item.z = zOrder
+        end
+        if item.px ~= 0.5 or item.py ~= 0.5 then
+            item.w:SetRenderTransformPivot(_ZP_V2(0.5, 0.5))
+            item.px, item.py = 0.5, 0.5
+        end
+        item.slot:SetPosition(_ZP_V2(cx - w * 0.5, cy - h * 0.5))
+        item.slot:SetSize(_ZP_V2(w, h))
+        item.w:SetRenderAngle(angleDeg or 0.0)
+        item.w:SetBrushColor(col)
+        ATTC_ZonePredictive._SetWidgetVis(item.w, true)
+    end)
+    return idx
+end
+
+function ATTC_ZonePredictive._DrawRoundDotOnPool(poolList, idx, canvas, cx, cy, diameter, col, zOrder)
+    local d = diameter * 0.86
+    idx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(poolList, idx, canvas, cx, cy, d, d, 0.0, col, zOrder)
+    idx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(poolList, idx, canvas, cx, cy, d, d, 45.0, col, zOrder)
+    return idx
+end
+
+function ATTC_ZonePredictive._DrawCircleOnPool(poolList, segIdx, canvas, cx, cy, radPx, numSegs, thickness, col, zOrder, clipMinX, clipMinY, clipMaxX, clipMaxY)
+    if radPx < 1.5 then radPx = 1.5 end
+    numSegs = numSegs or 24
+    local stepRad = (2.0 * math.pi) / numSegs
+    for i = 0, numSegs - 1 do
+        local a1 = i * stepRad
+        local a2 = (i + 1) * stepRad
+        local x1 = cx + math.cos(a1) * radPx
+        local y1 = cy + math.sin(a1) * radPx
+        local x2 = cx + math.cos(a2) * radPx
+        local y2 = cy + math.sin(a2) * radPx
+        local mx = (x1 + x2) * 0.5
+        local my = (y1 + y2) * 0.5
+        if not clipMinX or (mx >= clipMinX and mx <= clipMaxX and my >= clipMinY and my <= clipMaxY) then
+            segIdx = ATTC_ZonePredictive._DrawLineOnPool(poolList, segIdx, canvas, x1, y1, x2, y2, thickness, col, zOrder)
+        end
+    end
+    return segIdx
+end
+
+function ATTC_ZonePredictive._HidePoolItemsFrom(poolList, startIdx)
+    if type(poolList) ~= "table" then return end
+    for i = startIdx, #poolList do
+        local it = poolList[i]
+        if it and it.w then
+            ATTC_ZonePredictive._SetWidgetVis(it.w, false)
+        end
+    end
+end
+
+function ATTC_ZonePredictive._ResolveESPCanvas()
+    local espV2 = rawget(_G, "__ATTC_ESP_V2") or rawget(_G, "AttcEspV2Runtime")
+    if type(espV2) == "table" then
+        if ATTC_Valid(espV2.ESPCanvas) then
+            return espV2.ESPCanvas
+        end
+        if type(espV2.InitCanvas) == "function" then
+            pcall(espV2.InitCanvas, false)
+            if ATTC_Valid(espV2.ESPCanvas) then
+                return espV2.ESPCanvas
+            end
+        end
+    end
+    local tools = (package and package.loaded and rawget(package.loaded, "GameLua.Mod.BaseMod.Common.UI.InGameUITools"))
+        or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("GameLua.Mod.BaseMod.Common.UI.InGameUITools"))
+    if type(tools) == "table" and type(tools.GetMainControlBaseUI) == "function" then
+        local okM, mainUI = pcall(tools.GetMainControlBaseUI)
+        if okM and ATTC_Valid(mainUI) then
+            local c = ATTC_GetProp(mainUI, "CanvasPanel_0") or ATTC_GetProp(mainUI, "CanvasPanel_42")
+            if ATTC_Valid(c) then return c end
+        end
+    end
+    return nil
+end
+
+-- ============================================================================
+-- BÜYÜK HARİTA (EntireMapUI & HoldEntireMapWidget) %100 KEŞİF MOTORU
+-- ============================================================================
+function ATTC_ZonePredictive._IsHoldEntireMapWidget(w)
+    if not ATTC_Valid(w) then return false end
+    if ATTC_Valid(ATTC_GetProp(w, "EntireMapImage"))
+        or ATTC_Valid(ATTC_GetProp(w, "CanvasPanel_MapImageSize"))
+        or ATTC_Valid(ATTC_GetProp(w, "MapCircleAndLineBlackboard")) then
+        return true
+    end
+    return false
+end
+
+function ATTC_ZonePredictive._ExtractFromWindowObj(winObj)
+    if not winObj then return nil, nil, nil end
+    local t = type(winObj)
+    if t ~= "table" and t ~= "userdata" then return nil, nil, nil end
+
+    if ATTC_ZonePredictive._IsHoldEntireMapWidget(winObj) then
+        local bb = ATTC_GetProp(winObj, "MapCircleAndLineBlackboard")
+        local mSelf = bb and ATTC_GetProp(bb, "MapUIBaseBP") or nil
+        local cMapUI = (bb and ATTC_GetProp(bb, "MapUI")) or (mSelf and ATTC_GetProp(mSelf, "CurrentMapUI")) or nil
+        return winObj, mSelf, cMapUI
+    end
+
+    if t == "table" then
+        local hw = rawget(winObj, "HoldEntireMapWidget") or rawget(winObj, "HoldWidget") or ATTC_GetProp(winObj, "HoldEntireMapWidget")
+        if ATTC_ZonePredictive._IsHoldEntireMapWidget(hw) then
+            local cm = rawget(winObj, "CurrentMapUI") or ATTC_GetProp(winObj, "CurrentMapUI")
+            return hw, winObj, cm
+        end
+        for _, subKey in ipairs({ "EntireMapUI", "m_EntireMapUI", "MapUI", "MapUIBase", "__inner_impl" }) do
+            local sub = rawget(winObj, subKey)
+            if type(sub) == "table" then
+                local shw = rawget(sub, "HoldEntireMapWidget") or rawget(sub, "HoldWidget") or ATTC_GetProp(sub, "HoldEntireMapWidget")
+                if ATTC_ZonePredictive._IsHoldEntireMapWidget(shw) then
+                    local scm = rawget(sub, "CurrentMapUI") or ATTC_GetProp(sub, "CurrentMapUI")
+                    return shw, sub, scm
+                end
+            end
+        end
+    end
+    return nil, nil, nil
+end
+
+function ATTC_ZonePredictive._ResolveMapContext(hintSelf, hintWidget)
+    if hintWidget and ATTC_ZonePredictive._IsHoldEntireMapWidget(hintWidget) then
+        ATTC_ZonePredictive.LiveHoldMapWidget = hintWidget
+    end
+    if hintSelf then
+        local hw, ms, cm = ATTC_ZonePredictive._ExtractFromWindowObj(hintSelf)
+        if ATTC_Valid(hw) then
+            ATTC_ZonePredictive.LiveHoldMapWidget = hw
+            if ms then ATTC_ZonePredictive.LiveEntireMapUI = ms end
+            if cm then ATTC_ZonePredictive.LiveCurrentMapUI = cm end
+            return hw, ATTC_ZonePredictive.LiveEntireMapUI, ATTC_ZonePredictive.LiveCurrentMapUI
+        elseif type(hintSelf) == "table" then
+            ATTC_ZonePredictive.LiveEntireMapUI = hintSelf
+            local cm2 = rawget(hintSelf, "CurrentMapUI") or ATTC_GetProp(hintSelf, "CurrentMapUI")
+            if ATTC_Valid(cm2) then ATTC_ZonePredictive.LiveCurrentMapUI = cm2 end
+        end
+    end
+
+    if ATTC_ZonePredictive._IsHoldEntireMapWidget(ATTC_ZonePredictive.LiveHoldMapWidget) then
+        local hw = ATTC_ZonePredictive.LiveHoldMapWidget
+        local bb = ATTC_GetProp(hw, "MapCircleAndLineBlackboard")
+        local ms = ATTC_ZonePredictive.LiveEntireMapUI or (bb and ATTC_GetProp(bb, "MapUIBaseBP"))
+        local cm = ATTC_ZonePredictive.LiveCurrentMapUI or (bb and ATTC_GetProp(bb, "MapUI")) or (ms and ATTC_GetProp(ms, "CurrentMapUI"))
+        ATTC_ZonePredictive.LiveEntireMapUI  = ms
+        ATTC_ZonePredictive.LiveCurrentMapUI = cm
+        return hw, ms, cm
+    end
+
+    if type(ATTC_ZonePredictive.LiveEntireMapUI) == "table" then
+        local hw, ms, cm = ATTC_ZonePredictive._ExtractFromWindowObj(ATTC_ZonePredictive.LiveEntireMapUI)
+        if ATTC_Valid(hw) then
+            ATTC_ZonePredictive.LiveHoldMapWidget = hw
+            ATTC_ZonePredictive.LiveEntireMapUI  = ms or ATTC_ZonePredictive.LiveEntireMapUI
+            ATTC_ZonePredictive.LiveCurrentMapUI = cm or ATTC_ZonePredictive.LiveCurrentMapUI
+            return hw, ATTC_ZonePredictive.LiveEntireMapUI, ATTC_ZonePredictive.LiveCurrentMapUI
+        end
+    end
+
+    pcall(function()
+        local uim = _G.UIManager
+            or (package and package.loaded and rawget(package.loaded, "client.slua_ui_framework.manager"))
+            or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("client.slua_ui_framework.manager"))
+        if type(uim) == "table" and type(uim.GetUI) == "function" and uim.UI_Config_InGame and uim.UI_Config_InGame.EntireMapWindow then
+            local okW, liveWin = pcall(uim.GetUI, uim.UI_Config_InGame.EntireMapWindow)
+            if okW and liveWin then
+                local hw, ms, cm = ATTC_ZonePredictive._ExtractFromWindowObj(liveWin)
+                if ATTC_Valid(hw) then
+                    ATTC_ZonePredictive.LiveHoldMapWidget = hw
+                    if ms then ATTC_ZonePredictive.LiveEntireMapUI = ms end
+                    if cm then ATTC_ZonePredictive.LiveCurrentMapUI = cm end
+                end
+            end
+        end
+    end)
+
+    return ATTC_ZonePredictive.LiveHoldMapWidget, ATTC_ZonePredictive.LiveEntireMapUI, ATTC_ZonePredictive.LiveCurrentMapUI
+end
+
+function ATTC_ZonePredictive._FindLiveEntireMapUI(hintSelf)
+    local hw, ms, _ = ATTC_ZonePredictive._ResolveMapContext(hintSelf)
+    return ms or hw
+end
+
+function ATTC_ZonePredictive.IsEntireMapOpen(hintSelf)
+    if ATTC_ZonePredictive._MapClosedByHook then
+        return false
+    end
+    local holdW, _, _ = ATTC_ZonePredictive._ResolveMapContext(hintSelf)
+    if not ATTC_Valid(holdW) then
+        return false
+    end
+
+    local mapImg = ATTC_GetProp(holdW, "EntireMapImage") or holdW
+
+    for _, wTarget in ipairs({ mapImg, holdW }) do
+        local isVisFn = ATTC_GetProp(wTarget, "IsVisible")
+        if type(isVisFn) == "function" then
+            local okV, v = pcall(isVisFn, wTarget)
+            if okV and type(v) == "boolean" then
+                if not v then return false end
+            end
+        end
+    end
+
+    local cur = holdW
+    for _ = 1, 5 do
+        if not ATTC_Valid(cur) then break end
+        local gv = ATTC_GetProp(cur, "GetVisibility")
+        if type(gv) == "function" then
+            local okG, visEnum = pcall(gv, cur)
+            if okG and (visEnum == 1 or visEnum == 2) then
+                return false
+            end
+        end
+        local gp = ATTC_GetProp(cur, "GetParent")
+        if type(gp) == "function" then
+            local okP, p = pcall(gp, cur)
+            cur = okP and p or nil
+        else
+            break
+        end
+    end
+
+    return true
+end
+
+function ATTC_ZonePredictive.HideCustomMapOverlay()
+    pcall(function()
+        local mp = ATTC_ZonePredictive.MapPool
+        if mp then
+            ATTC_ZonePredictive._HidePoolItemsFrom(mp.segments, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(mp.lines, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(mp.texts, 1)
+        end
+    end)
+end
+
+function ATTC_ZonePredictive.HideMapEnemiesOverlay()
+    pcall(function()
+        local ep = ATTC_ZonePredictive.MapEnemyPool
+        if ep then
+            ATTC_ZonePredictive._HidePoolItemsFrom(ep.borders, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(ep.texts, 1)
+        end
+    end)
+end
+
+function ATTC_ZonePredictive.HideTopMapOverlay()
+    pcall(function()
+        local tp = ATTC_ZonePredictive.TopMapPool
+        if tp then
+            ATTC_ZonePredictive._HidePoolItemsFrom(tp.borders, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(tp.texts, 1)
+            if type(tp.hitboxes) == "table" then
+                for i = 1, #tp.hitboxes do
+                    if tp.hitboxes[i] then tp.hitboxes[i].active = false end
+                end
+            end
+        end
+    end)
+end
+
+function ATTC_ZonePredictive.HideHudRadar()
+    pcall(function()
+        local hp = ATTC_ZonePredictive.HudPool
+        if hp then
+            if hp.bg and hp.bg.w then ATTC_ZonePredictive._SetWidgetVis(hp.bg.w, false) end
+            ATTC_ZonePredictive._HidePoolItemsFrom(hp.border, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(hp.segments, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(hp.lines, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(hp.texts, 1)
+        end
+    end)
+end
+
+function ATTC_ZonePredictive.HideRedPin3D()
+    pcall(function()
+        local rp = ATTC_ZonePredictive.RedPinPool
+        if rp then
+            ATTC_ZonePredictive._HidePoolItemsFrom(rp.borders, 1)
+            ATTC_ZonePredictive._HidePoolItemsFrom(rp.texts, 1)
+        end
+    end)
+end
+
+function ATTC_ZonePredictive.HideFutureWhiteCircles(mapSelf)
+    pcall(function()
+        ATTC_ZonePredictive.ActiveMarks = {}
+        ATTC_ZonePredictive.HideCustomMapOverlay()
+        if not ATTC_ZonePredictive.IsEntireMapOpen(mapSelf) then
+            ATTC_ZonePredictive.HideTopMapOverlay()
+            ATTC_ZonePredictive.HideMapEnemiesOverlay()
+        end
+        if _G.AttcModConfig and _G.AttcModConfig.ZonePredictiveEnabled == false then
+            ATTC_ZonePredictive.HideHudRadar()
+            ATTC_ZonePredictive.HideRedPin3D()
+        end
+    end)
+end
+
+-- ============================================================================
+-- ★ TÜM HARİTADAKİ RAKİPLERİ TARAMA & KALICI KONUM HAFIZASI (0m - 8000m+) ★
+-- (Hem aktif Pawn'ları, hem UWorld STExtraBaseCharacter aktörlerini, hem
+--  GameState.PlayerArray içindeki tüm oyuncuların PlayerState verilerini,
+--  hem araçtaki rakipleri, hem de 400m dışına çıkan rakiplerin son bilinen/hız
+--  vektörlü konumlarını birleştirir!)
+-- ============================================================================
+function ATTC_ZonePredictive._IsPawnAlive(ch)
+    if not ATTC_Valid(ch) then return false end
+    if ATTC_GetProp(ch, "bDead") == true or ATTC_GetProp(ch, "bIsDead") == true or ATTC_GetProp(ch, "bTearOff") == true then return false end
+    local isAliveFn = ATTC_GetProp(ch, "IsAlive")
+    if type(isAliveFn) == "function" then
+        local okA, alv = pcall(isAliveFn, ch)
+        if okA and type(alv) == "boolean" then return alv end
+    end
+    local hp = tonumber(ATTC_GetProp(ch, "Health") or ATTC_GetProp(ch, "HP"))
+    if not hp then
+        local ghp = ATTC_GetProp(ch, "GetHealth")
+        if type(ghp) == "function" then
+            local okH, hVal = pcall(ghp, ch)
+            if okH then hp = tonumber(hVal) end
+        end
+    end
+    local hpStatus = tonumber(ATTC_GetProp(ch, "HealthStatus"))
+    if hpStatus == 2 or hpStatus == 3 then return false end
+    return (hp == nil) or (hp > 0)
+end
+
+function ATTC_ZonePredictive._GetPawnTeamID(ch)
+    if not ATTC_Valid(ch) then return nil end
+    local t = ATTC_GetProp(ch, "TeamID")
+    if t ~= nil then return tonumber(t) or t end
+    local gt = ATTC_GetProp(ch, "GetTeamID")
+    if type(gt) == "function" then
+        local okT, tv = pcall(gt, ch)
+        if okT and tv ~= nil then return tonumber(tv) or tv end
+    end
+    local ps = ATTC_GetProp(ch, "PlayerState") or (type(ATTC_GetProp(ch, "GetPlayerStateSafety")) == "function" and select(2, pcall(ch.GetPlayerStateSafety, ch)))
+    if ATTC_Valid(ps) then
+        local pst = ATTC_GetProp(ps, "TeamID")
+        if pst ~= nil then return tonumber(pst) or pst end
+    end
+    return nil
+end
+
+function ATTC_ZonePredictive._IsPawnBot(ch)
+    if not ATTC_Valid(ch) then return false end
+    if ATTC_GetProp(ch, "bIsAI") == true or ATTC_GetProp(ch, "IsAI") == true or ATTC_GetProp(ch, "bIsABot") == true then
+        return true
+    end
+    local isBotFn = ATTC_GetProp(ch, "IsBot")
+    if type(isBotFn) == "function" then
+        local okB, b = pcall(isBotFn, ch)
+        if okB and b == true then return true end
+    end
+    local ps = ATTC_GetProp(ch, "PlayerState")
+    if ATTC_Valid(ps) then
+        if ATTC_GetProp(ps, "bIsABot") == true or ATTC_GetProp(ps, "bIsAI") == true or ATTC_GetProp(ps, "bIsBot") == true then
+            return true
+        end
+    end
+    return false
+end
+
+function ATTC_ZonePredictive._GetPawnShortName(ch, isAI)
+    if not ATTC_Valid(ch) then return isAI and "BOT" or "Oyuncu" end
+    local name = ATTC_GetProp(ch, "PlayerName")
+    if not name or name == "" then
+        local gpn = ATTC_GetProp(ch, "GetPlayerNameSafety") or ATTC_GetProp(ch, "GetPlayerName")
+        if type(gpn) == "function" then
+            local okN, nv = pcall(gpn, ch)
+            if okN and type(nv) == "string" and nv ~= "" then name = nv end
+        end
+    end
+    if (not name or name == "") then
+        local ps = ATTC_GetProp(ch, "PlayerState")
+        if ATTC_Valid(ps) then
+            name = ATTC_GetProp(ps, "PlayerName") or ATTC_GetProp(ps, "PlayerNamePrivate")
+        end
+    end
+    name = tostring(name or "")
+    if name == "" or name == "nil" or name == "None" then
+        return isAI and "BOT" or "Oyuncu"
+    end
+    if #name > 12 then
+        name = string.sub(name, 1, 12)
+    end
+    return name
+end
+
+function ATTC_ZonePredictive._GetEnemyUniqueKey(ch)
+    if not ATTC_Valid(ch) then return nil end
+    local pk = ATTC_GetProp(ch, "PlayerKey") or ATTC_GetProp(ch, "UID") or ATTC_GetProp(ch, "PlayerUID")
+    if pk and tostring(pk) ~= "" and tostring(pk) ~= "0" then
+        return "PK_" .. tostring(pk)
+    end
+    local ps = ATTC_GetProp(ch, "PlayerState")
+    if ATTC_Valid(ps) then
+        local psk = ATTC_GetProp(ps, "PlayerKey") or ATTC_GetProp(ps, "PlayerId") or ATTC_GetProp(ps, "UID")
+        if psk and tostring(psk) ~= "" and tostring(psk) ~= "0" then
+            return "PK_" .. tostring(psk)
+        end
+    end
+    local guidFn = ATTC_GetProp(ch, "GetUniqueID")
+    if type(guidFn) == "function" then
+        local okU, uid = pcall(guidFn, ch)
+        if okU and uid then return "UID_" .. tostring(uid) end
+    end
+    return tostring(ch)
+end
+
+function ATTC_ZonePredictive.ScanMapEnemies(pc, localPlayer, forceNow)
+    local now = _AttcNowClock()
+    if not forceNow and (now - (ATTC_ZonePredictive.LastEnemyScanClock or -999)) < 0.25 then
+        return ATTC_ZonePredictive.CachedMapEnemies
+    end
+    ATTC_ZonePredictive.LastEnemyScanClock = now
+
+    local results = {}
+    local realCnt = 0
+    local botCnt  = 0
+
+    pcall(function()
+        localPlayer = ATTC_Valid(localPlayer) and localPlayer or ATTC_ZoneMath.GetLocalPlayer()
+        if not ATTC_Valid(localPlayer) then return end
+
+        local myTeam = ATTC_ZonePredictive._GetPawnTeamID(localPlayer)
+        local okML, myLoc = pcall(function() return localPlayer:K2_GetActorLocation() end)
+        local myX = (okML and myLoc and tonumber(myLoc.X)) or 0
+        local myY = (okML and myLoc and tonumber(myLoc.Y)) or 0
+        local myZ = (okML and myLoc and tonumber(myLoc.Z)) or 0
+
+        local seenPawns = setmetatable({}, { __mode = "k" })
+        seenPawns[localPlayer] = true
+        local candidatePawns = {}
+
+        local function addPawnCandidate(p)
+            if p and ATTC_Valid(p) and not seenPawns[p] then
+                seenPawns[p] = true
+                candidatePawns[#candidatePawns + 1] = p
+            end
+        end
+
+        local function collectFromList(col)
+            if not col then return end
+            local addedByArray = false
+            pcall(function()
+                if type(col.Num) == "function" and type(col.Get) == "function" then
+                    local n = tonumber(col:Num()) or 0
+                    for i = 0, n - 1 do
+                        local item = col:Get(i)
+                        if item then addPawnCandidate(item) end
+                    end
+                    addedByArray = true
+                end
+            end)
+            if addedByArray then return end
+            if type(col) == "table" then
+                for _, v in pairs(col) do
+                    if type(v) == "table" and v.enemy then
+                        addPawnCandidate(v.enemy)
+                    else
+                        addPawnCandidate(v)
+                    end
+                end
+            end
+        end
+
+        -- 1) Game:GetAllPlayerPawns() ve GameplayData.GetAllPlayerCharacters() & GameCharacters:
+        pcall(function()
+            if Game and type(Game.GetAllPlayerPawns) == "function" then
+                collectFromList(Game:GetAllPlayerPawns())
+            end
+        end)
+        pcall(function()
+            local gd = (package and package.loaded and rawget(package.loaded, "GameLua.GameCore.Data.GameplayData"))
+                or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("GameLua.GameCore.Data.GameplayData"))
+                or rawget(_G, "GameplayData")
+            if gd then
+                if type(gd.GetAllPlayerCharacters) == "function" then
+                    collectFromList(gd.GetAllPlayerCharacters())
+                end
+                if gd.GameCharacters then
+                    collectFromList(gd.GameCharacters)
+                end
+            end
+        end)
+
+        -- 2) AttcEspV2.EnemyCache ve AttcModState.EnemyMarks:
+        local espV2 = rawget(_G, "__ATTC_ESP_V2") or rawget(_G, "AttcEspV2Runtime")
+        if type(espV2) == "table" and type(espV2.EnemyCache) == "table" then
+            collectFromList(espV2.EnemyCache)
+        end
+        if _G.AttcModState and type(_G.AttcModState.EnemyMarks) == "table" then
+            collectFromList(_G.AttcModState.EnemyMarks)
+        end
+
+        -- 3) UWorld içindeki TÜM Pawn / STExtraBaseCharacter aktörlerini tara (400m sınırı olmadan tüm dünyadaki karakterler):
+        if (now - (ATTC_ZonePredictive.LastActorScanClock or -999)) >= 0.60 then
+            ATTC_ZonePredictive.LastActorScanClock = now
+            pcall(function()
+                local ui_util = (package and package.loaded and rawget(package.loaded, "client.common.ui_util"))
+                    or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("client.common.ui_util"))
+                local gameInstance = ui_util and type(ui_util.GetGameInstance) == "function" and ui_util.GetGameInstance() or nil
+                local gs = _G.CachedGameplayStatics or rawget(_G, "GameplayStatics") or (type(_AttcSafeImport) == "function" and _AttcSafeImport("GameplayStatics"))
+                if gameInstance and gs and type(gs.GetAllActorsOfClass) == "function" then
+                    if not _G.CachedPawnClass_ForMapRadar and type(_AttcSafeImport) == "function" then
+                        _G.CachedPawnClass_ForMapRadar = _AttcSafeImport("STExtraBaseCharacter") or _AttcSafeImport("Pawn")
+                        if _G.CachedPawnClass_ForMapRadar and slua and slua.Array and UEnums and UEnums.EPropertyClass then
+                            pcall(function()
+                                _G.CachedPawnArray_ForMapRadar = slua.Array(UEnums.EPropertyClass.Object, _G.CachedPawnClass_ForMapRadar)
+                            end)
+                        end
+                    end
+                    if _G.CachedPawnClass_ForMapRadar and _G.CachedPawnArray_ForMapRadar then
+                        local okP, allPawns = pcall(gs.GetAllActorsOfClass, gameInstance, _G.CachedPawnClass_ForMapRadar, _G.CachedPawnArray_ForMapRadar)
+                        if okP and allPawns then
+                            collectFromList(allPawns)
+                        end
+                    end
+                end
+            end)
+        end
+
+        -- 4) GameState.PlayerArray (Maçtaki TÜM 100 oyuncunun PlayerState listesi -> Uzak mesafe Pawn/Konum ve Ölü kontrolü):
+        local deadKeys = {}
+        pcall(function()
+            local gs = ATTC_ZoneMath.GetGameStateAndMode and ATTC_ZoneMath.GetGameStateAndMode() or nil
+            local pArr = gs and (ATTC_GetProp(gs, "PlayerArray") or ATTC_GetProp(gs, "PlayerStateArray")) or nil
+            if pArr then
+                local function checkPS(ps)
+                    if not ATTC_Valid(ps) then return end
+                    local psTeam = ATTC_GetProp(ps, "TeamID")
+                    if myTeam ~= nil and psTeam ~= nil and tonumber(myTeam) == tonumber(psTeam) and tonumber(myTeam) > 0 then
+                        return
+                    end
+                    local psk = ATTC_GetProp(ps, "PlayerKey") or ATTC_GetProp(ps, "PlayerId") or ATTC_GetProp(ps, "UID")
+                    local keyStr = psk and ("PK_" .. tostring(psk)) or nil
+                    local liveState = tonumber(ATTC_GetProp(ps, "LiveState"))
+                    local bDead = (ATTC_GetProp(ps, "bDead") == true) or (ATTC_GetProp(ps, "bIsDead") == true) or (liveState and liveState >= 4)
+                    if bDead then
+                        if keyStr then deadKeys[keyStr] = true end
+                        return
+                    end
+                    -- PlayerState üzerinde bağlı Pawn referansı varsa ekle:
+                    for _, pField in ipairs({ "PawnPrivate", "PlayerCharacter", "MyPawn", "Owner" }) do
+                        local linkedP = ATTC_GetProp(ps, pField)
+                        if ATTC_Valid(linkedP) and linkedP ~= ps then
+                            addPawnCandidate(linkedP)
+                        end
+                    end
+                    for _, pFnName in ipairs({ "GetPlayerCharacter", "GetPawn", "GetK2_Pawn" }) do
+                        local fn = ATTC_GetProp(ps, pFnName)
+                        if type(fn) == "function" then
+                            local okLP, linkedP = pcall(fn, ps)
+                            if okLP and ATTC_Valid(linkedP) then addPawnCandidate(linkedP) end
+                        end
+                    end
+                    -- PlayerState üzerinde doğrudan konum vektörü (Position / ParachuteLocation / LastKnownLocation) varsa:
+                    if keyStr and not (ATTC_ZonePredictive.KnownMapEnemies[keyStr] and (now - (ATTC_ZonePredictive.KnownMapEnemies[keyStr].seenAt or 0)) < 2.0) then
+                        for _, locField in ipairs({ "Position", "Location", "LastKnownLocation", "ParachuteLocation", "CurLocation", "MoveLocation" }) do
+                            local lv = ATTC_GetProp(ps, locField)
+                            if lv and tonumber(ATTC_GetProp(lv, "X")) and tonumber(ATTC_GetProp(lv, "Y")) then
+                                local lx, ly = tonumber(ATTC_GetProp(lv, "X")), tonumber(ATTC_GetProp(lv, "Y"))
+                                if math.abs(lx) > 100 or math.abs(ly) > 100 then
+                                    local isAI = (ATTC_GetProp(ps, "bIsABot") == true or ATTC_GetProp(ps, "bIsAI") == true)
+                                    local pName = tostring(ATTC_GetProp(ps, "PlayerName") or (isAI and "BOT" or "Oyuncu"))
+                                    if #pName > 12 then pName = string.sub(pName, 1, 12) end
+                                    ATTC_ZonePredictive.KnownMapEnemies[keyStr] = {
+                                        key    = keyStr,
+                                        x      = lx,
+                                        y      = ly,
+                                        z      = tonumber(ATTC_GetProp(lv, "Z")) or myZ,
+                                        vx     = 0,
+                                        vy     = 0,
+                                        yaw    = 0,
+                                        isAI   = isAI,
+                                        inVeh  = false,
+                                        hpPct  = 1.0,
+                                        name   = pName,
+                                        seenAt = now,
+                                    }
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+                if type(pArr.Num) == "function" and type(pArr.Get) == "function" then
+                    local okN, n = pcall(pArr.Num, pArr)
+                    n = (okN and tonumber(n)) or 0
+                    for i = 0, n - 1 do
+                        local okG, ps = pcall(pArr.Get, pArr, i)
+                        if okG and ps then checkPS(ps) end
+                    end
+                elseif type(pArr) == "table" then
+                    for _, ps in pairs(pArr) do checkPS(ps) end
+                end
+            end
+        end)
+
+        local activeKeysNow = {}
+
+        for i = 1, #candidatePawns do
+            local ch = candidatePawns[i]
+            if ATTC_ZonePredictive._IsPawnAlive(ch) then
+                -- Sadece karakter aktörlerini al (Health, TeamID veya PlayerState olanlar):
+                local hasCharProps = (ATTC_GetProp(ch, "Health") ~= nil)
+                    or (ATTC_GetProp(ch, "TeamID") ~= nil)
+                    or (ATTC_GetProp(ch, "PlayerState") ~= nil)
+                if hasCharProps then
+                    local eTeam = ATTC_ZonePredictive._GetPawnTeamID(ch)
+                    local isSameTeam = false
+                    if myTeam ~= nil and eTeam ~= nil then
+                        local nMy, nEn = tonumber(myTeam), tonumber(eTeam)
+                        if nMy and nEn then
+                            isSameTeam = (nMy > 0 and nEn > 0 and nMy == nEn)
+                        else
+                            isSameTeam = (tostring(myTeam) ~= "" and tostring(myTeam) == tostring(eTeam))
+                        end
+                    end
+                    if not isSameTeam then
+                        local okL, eLoc = pcall(function() return ch:K2_GetActorLocation() end)
+                        if okL and eLoc and tonumber(eLoc.X) and tonumber(eLoc.Y) then
+                            local ex = tonumber(eLoc.X)
+                            local ey = tonumber(eLoc.Y)
+                            local ez = tonumber(eLoc.Z) or 0
+                            if ex ~= 0 or ey ~= 0 then
+                                local yawDeg = 0
+                                local okR, eRot = pcall(function() return ch:K2_GetActorRotation() end)
+                                if okR and eRot and tonumber(eRot.Yaw) then
+                                    yawDeg = tonumber(eRot.Yaw)
+                                end
+                                local isAI = ATTC_ZonePredictive._IsPawnBot(ch)
+                                local inVeh = (ATTC_GetProp(ch, "CurrentVehicle") ~= nil)
+                                    or (ATTC_GetProp(ch, "bIsInVehicle") == true)
+                                local hp = tonumber(ATTC_GetProp(ch, "Health") or 100) or 100
+                                local maxHp = tonumber(ATTC_GetProp(ch, "HealthMax") or ATTC_GetProp(ch, "MaxHealth") or 100) or 100
+                                if maxHp <= 0 then maxHp = 100 end
+                                local hpPct = math.max(0.0, math.min(1.0, hp / maxHp))
+
+                                local ddx = ex - myX
+                                local ddy = ey - myY
+                                local ddz = ez - myZ
+                                local distM = math.max(1, math.floor(math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz) / 100.0 + 0.5))
+                                local shortName = ATTC_ZonePredictive._GetPawnShortName(ch, isAI)
+                                local uKey = ATTC_ZonePredictive._GetEnemyUniqueKey(ch)
+
+                                local prev = uKey and ATTC_ZonePredictive.KnownMapEnemies[uKey] or nil
+                                local vx, vy = 0, 0
+                                if prev and prev.seenAt and (now - prev.seenAt) > 0.05 and (now - prev.seenAt) < 5.0 then
+                                    local dt = now - prev.seenAt
+                                    vx = (ex - prev.x) / dt
+                                    vy = (ey - prev.y) / dt
+                                end
+
+                                local entry = {
+                                    key    = uKey,
+                                    pawn   = ch,
+                                    x      = ex,
+                                    y      = ey,
+                                    z      = ez,
+                                    vx     = vx,
+                                    vy     = vy,
+                                    yaw    = yawDeg,
+                                    isAI   = isAI,
+                                    inVeh  = inVeh,
+                                    hpPct  = hpPct,
+                                    distM  = distM,
+                                    name   = shortName,
+                                    seenAt = now,
+                                    isLive = true,
+                                }
+
+                                if uKey then
+                                    activeKeysNow[uKey] = true
+                                    ATTC_ZonePredictive.KnownMapEnemies[uKey] = entry
+                                end
+
+                                if isAI then
+                                    botCnt = botCnt + 1
+                                else
+                                    realCnt = realCnt + 1
+                                end
+                                results[#results + 1] = entry
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- 5) 400m dışına çıktığı için UE4 tarafından anlık Pawn'ı gizlenen ama hayatta olan rakipleri
+        --    KnownMapEnemies hafızasından (son bilinen + hız vektörü tahmini ile) haritada göstermeye devam et:
+        for k, mem in pairs(ATTC_ZonePredictive.KnownMapEnemies) do
+            if deadKeys[k] or (now - (mem.seenAt or 0)) > 180.0 then
+                ATTC_ZonePredictive.KnownMapEnemies[k] = nil
+            elseif not activeKeysNow[k] then
+                -- Eğer pawn hala geçerliyse ve ölmüşse sil:
+                if mem.pawn and ATTC_Valid(mem.pawn) and not ATTC_ZonePredictive._IsPawnAlive(mem.pawn) then
+                    ATTC_ZonePredictive.KnownMapEnemies[k] = nil
+                else
+                    local dt = math.min(6.0, math.max(0.0, now - (mem.seenAt or now)))
+                    local px = mem.x + (mem.vx or 0) * dt
+                    local py = mem.y + (mem.vy or 0) * dt
+                    local ddx = px - myX
+                    local ddy = py - myY
+                    local distM = math.max(1, math.floor(math.sqrt(ddx * ddx + ddy * ddy) / 100.0 + 0.5))
+                    if mem.isAI then
+                        botCnt = botCnt + 1
+                    else
+                        realCnt = realCnt + 1
+                    end
+                    results[#results + 1] = {
+                        key    = k,
+                        pawn   = mem.pawn,
+                        x      = px,
+                        y      = py,
+                        z      = mem.z or myZ,
+                        yaw    = mem.yaw or 0,
+                        isAI   = mem.isAI,
+                        inVeh  = mem.inVeh,
+                        hpPct  = mem.hpPct or 1.0,
+                        distM  = distM,
+                        name   = mem.name or (mem.isAI and "BOT" or "Oyuncu"),
+                        isLive = false,
+                    }
+                end
+            end
+        end
+    end)
+
+    ATTC_ZonePredictive.CachedMapEnemies  = results
+    ATTC_ZonePredictive.MapRealEnemyCount = realCnt
+    ATTC_ZonePredictive.MapBotEnemyCount  = botCnt
+    return results
+end
+
+-- ============================================================================
+-- ★ BÜYÜK HARİTA (EntireMapUI -> HoldEntireMapWidget.CanvasPanel_MapImageSize) ★
+--   2 PROMPT ÖNCEKİ (1000969348.jpg) %100 KUSURSUZ ALAN ÇİZİM MOTORU + RAKİP RADARI
+-- ============================================================================
+function ATTC_ZonePredictive._GetMapCanvasAndMetrics(mapSelf)
+    local holdW, mSelf, curMapUI = ATTC_ZonePredictive._ResolveMapContext(mapSelf)
+    if not ATTC_Valid(holdW) then return nil end
+
+    -- 2 Prompt önceki (1000969348.jpg) kusursuz çalışan orijinal harita Canvas'ı: CanvasPanel_MapImageSize!
+    local mapCanvas = ATTC_GetProp(holdW, "CanvasPanel_MapImageSize")
+        or ATTC_GetProp(holdW, "ExtraAddTopPanel")
+        or ATTC_GetProp(holdW, "PlayerAddPanel")
+    if not ATTC_Valid(mapCanvas) then return nil end
+
+    local mapW, mapH = 638.0, 638.0
+    local mapImg = ATTC_GetProp(holdW, "EntireMapImage")
+    if ATTC_Valid(mapImg) then
+        local imgSlot = ATTC_GetProp(mapImg, "Slot")
+        if ATTC_Valid(imgSlot) and type(imgSlot.GetSize) == "function" then
+            local okSz, sz = pcall(function() return imgSlot:GetSize() end)
+            if okSz and sz and tonumber(sz.X) and tonumber(sz.X) > 100 then
+                mapW = tonumber(sz.X)
+                mapH = tonumber(sz.Y) or mapW
+            end
+        end
+    end
+    if mapW <= 100 then
+        local mcSlot = ATTC_GetProp(mapCanvas, "Slot")
+        if ATTC_Valid(mcSlot) and type(mcSlot.GetSize) == "function" then
+            local okSz, sz = pcall(function() return mcSlot:GetSize() end)
+            if okSz and sz and tonumber(sz.X) and tonumber(sz.X) > 100 then
+                mapW = tonumber(sz.X)
+                mapH = tonumber(sz.Y) or mapW
+            end
+        end
+    end
+    if mSelf then
+        local curSz = ATTC_GetProp(mSelf, "MapCurSize")
+        if curSz and tonumber(curSz.X) and tonumber(curSz.X) > 100 then
+            mapW = tonumber(curSz.X)
+            mapH = tonumber(curSz.Y) or mapW
+        end
+    end
+
+    local initSize = (mSelf and ATTC_GetProp(mSelf, "MapInitSize")) or nil
+    local initW = (initSize and tonumber(initSize.X) and tonumber(initSize.X) > 100 and tonumber(initSize.X))
+        or (mSelf and tonumber(ATTC_GetProp(mSelf, "CurMapSize")))
+        or 638.0
+
+    local extent = (mSelf and tonumber(ATTC_GetProp(mSelf, "LevelLandScapeExtent"))) or 0
+    if extent <= 1000 and ATTC_Valid(curMapUI) then
+        local l2m = tonumber(ATTC_GetProp(curMapUI, "LevelToMapScaleC"))
+        if l2m and l2m > 0 then
+            extent = initW / l2m
+        else
+            local cl2m = tonumber(ATTC_GetProp(curMapUI, "CorrectLevelToMapScaleC"))
+            if cl2m and cl2m > 0 then
+                extent = mapW / cl2m
+            end
+        end
+    end
+    if extent <= 1000 then extent = 800000.0 end
+
+    local centerWorldX = extent * 0.5
+    local centerWorldY = extent * 0.5
+    if ATTC_Valid(curMapUI) then
+        local lc = ATTC_GetProp(curMapUI, "LevelLandScapeCenterC")
+        if not lc and slua and type(slua.IndexReference) == "function" then
+            local okR, ref = pcall(slua.IndexReference, curMapUI, "LevelLandScapeCenterC")
+            if okR and ref then lc = ref end
+        end
+        if lc and tonumber(lc.X) and tonumber(lc.Y) then
+            centerWorldX = tonumber(lc.X)
+            centerWorldY = tonumber(lc.Y)
+        end
+    end
+
+    local function worldToMapXY(wx, wy)
+        if ATTC_Valid(curMapUI) and type(curMapUI.Calculate3dTo2dPosition) == "function" and mapW > 100 then
+            local okC, pos2d = pcall(function() return curMapUI:Calculate3dTo2dPosition(MakeFVector(wx, wy, 0)) end)
+            if okC and pos2d and tonumber(pos2d.X) and tonumber(pos2d.Y) then
+                local px, py = tonumber(pos2d.X), tonumber(pos2d.Y)
+                if (px ~= 0 or py ~= 0) and math.abs(px) <= mapW * 0.65 and math.abs(py) <= mapH * 0.65 then
+                    return (mapW * 0.5) + px, (mapH * 0.5) + py
+                end
+            end
+        end
+        local u = 0.5 + ((wx - centerWorldX) / extent)
+        local v = 0.5 + ((wy - centerWorldY) / extent)
+        return u * mapW, v * mapH
+    end
+
+    return mapCanvas, mapW, mapH, extent, worldToMapXY, holdW, mSelf, curMapUI
+end
+
+-- 1000969348.jpg Fotoğrafındaki Kusursuz Harita Alan Çizici (HoldEntireMapWidget.CanvasPanel_MapImageSize Üzerine!):
+function ATTC_ZonePredictive.DrawOnEntireMap(mapSelf, FutureCircles)
+    if not _G.AttcModConfig or _G.AttcModConfig.ZonePredictiveEnabled == false or _G.AttcModConfig.ZonePredictiveMapRings == false then
+        ATTC_ZonePredictive.HideCustomMapOverlay()
+        return false
+    end
+
+    if not FutureCircles or #FutureCircles == 0 then
+        local ok, fc = pcall(ATTC_ZoneMath.GetFutureWhiteCircles)
+        if ok and fc and #fc > 0 then
+            FutureCircles = fc
+            ATTC_ZonePredictive.CachedCircles = fc
+            ATTC_ZonePredictive.TargetZone    = fc[#fc]
+        else
+            FutureCircles = ATTC_ZonePredictive.CachedCircles
+        end
+    else
+        ATTC_ZonePredictive.CachedCircles = FutureCircles
+        ATTC_ZonePredictive.TargetZone    = FutureCircles[#FutureCircles]
+    end
+
+    if not FutureCircles or #FutureCircles == 0 then
+        ATTC_ZonePredictive.HideCustomMapOverlay()
+        return false
+    end
+
+    local mapCanvas, mapW, mapH, extent, worldToMapXY = ATTC_ZonePredictive._GetMapCanvasAndMetrics(mapSelf)
+    if not ATTC_Valid(mapCanvas) then
+        return false
+    end
+
+    local mp = ATTC_ZonePredictive.MapPool
+    if mp.parent ~= mapCanvas then
+        mp.segments = {}
+        mp.lines    = {}
+        mp.texts    = {}
+        mp.parent   = mapCanvas
+    end
+
+    pcall(function()
+        local segIdx  = 0
+        local lineIdx = 0
+        local textIdx = 0
+        local totalC  = #FutureCircles
+        local lp      = ATTC_ZoneMath.GetLocalPlayer()
+        local myX, myY = nil, nil
+        if ATTC_Valid(lp) and type(lp.K2_GetActorLocation) == "function" then
+            local okL, myLoc = pcall(lp.K2_GetActorLocation, lp)
+            if okL and myLoc and tonumber(myLoc.X) then
+                myX = tonumber(myLoc.X)
+                myY = tonumber(myLoc.Y)
+            end
+        end
+
+        for idx, c in ipairs(FutureCircles) do
+            local wx, wy, wr = tonumber(c.X), tonumber(c.Y), tonumber(c.R)
+            if wx and wy and wr and wr > 0 then
+                local cx, cy = worldToMapXY(wx, wy)
+                local radPx  = (wr / extent) * mapW
+                local isFinal = (idx == totalC)
+                local col     = ATTC_ZonePredictive._GetPhaseColor(idx, totalC)
+                local drawRad = math.max(isFinal and 4.5 or 3.0, radPx)
+                local numSegs = (drawRad > 90) and 32 or ((drawRad > 25) and 24 or 16)
+                local thick   = isFinal and 2.8 or 2.0
+
+                segIdx = ATTC_ZonePredictive._DrawCircleOnPool(
+                    mp.segments, segIdx, mapCanvas,
+                    cx, cy, drawRad, numSegs, thick, col, isFinal and 94 or 90,
+                    2, 2, mapW - 2, mapH - 2
+                )
+
+                if isFinal then
+                    -- ★ Son Alan Merkez Kırmızı Elmas + Beyaz '+' Artı Hedefi (1000969348.jpg ile Birebir Aynı):
+                    lineIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(mp.lines, lineIdx, mapCanvas, cx, cy, 10, 10, 45.0, col, 95)
+                    lineIdx = ATTC_ZonePredictive._DrawLineOnPool(mp.lines, lineIdx, mapCanvas, cx - 7, cy, cx + 7, cy, 2.0, _ZP_Color(1, 1, 1, 1), 96)
+                    lineIdx = ATTC_ZonePredictive._DrawLineOnPool(mp.lines, lineIdx, mapCanvas, cx, cy - 7, cx, cy + 7, 2.0, _ZP_Color(1, 1, 1, 1), 96)
+
+                    local finalDistM = 0
+                    if myX and myY then
+                        local ddx = wx - myX
+                        local ddy = wy - myY
+                        finalDistM = math.max(1, math.floor(math.sqrt(ddx * ddx + ddy * ddy) / 100.0 + 0.5))
+                        if _G.AttcModConfig.ZonePredictiveGuideLine ~= false then
+                            local myPx, myPy = worldToMapXY(myX, myY)
+                            lineIdx = ATTC_ZonePredictive._DrawLineOnPool(
+                                mp.lines, lineIdx, mapCanvas,
+                                myPx, myPy, cx, cy, 2.2,
+                                _ZP_Color(1.00, 0.14, 0.22, 0.92), 93
+                            )
+                        end
+                    end
+
+                    local radM = math.max(1, math.floor(wr / 100.0 + 0.5))
+                    local lblStr = (finalDistM > 0)
+                        and string.format("★ SON ALAN (%dm | R:%dm)", finalDistM, radM)
+                        or string.format("★ SON ALAN (R:%dm)", radM)
+                    textIdx = ATTC_ZonePredictive._DrawTextOnPool(
+                        mp.texts, textIdx, mapCanvas,
+                        cx, math.max(14, cy - math.max(14, drawRad + 10)),
+                        lblStr, 9,
+                        _ZP_Color(1.0, 0.25, 0.30, 1.0), 97
+                    )
+                end
+            end
+        end
+
+        ATTC_ZonePredictive._HidePoolItemsFrom(mp.segments, segIdx + 1)
+        ATTC_ZonePredictive._HidePoolItemsFrom(mp.lines, lineIdx + 1)
+        ATTC_ZonePredictive._HidePoolItemsFrom(mp.texts, textIdx + 1)
+    end)
+
+    return true
+end
+
+-- Büyük Harita (HoldEntireMapWidget.CanvasPanel_MapImageSize) Üzerine Rakip Noktalarını Çizici:
+function ATTC_ZonePredictive.DrawEnemiesOnEntireMap(mapSelf)
+    if not _G.AttcModConfig or _G.AttcModConfig.MapEnemyRadarEnabled == false then
+        ATTC_ZonePredictive.HideMapEnemiesOverlay()
+        return false
+    end
+
+    local mapCanvas, mapW, mapH, _, worldToMapXY = ATTC_ZonePredictive._GetMapCanvasAndMetrics(mapSelf)
+    if not ATTC_Valid(mapCanvas) then
+        return false
+    end
+
+    local ep = ATTC_ZonePredictive.MapEnemyPool
+    if ep.parent ~= mapCanvas then
+        ep.borders = {}
+        ep.texts   = {}
+        ep.parent  = mapCanvas
+    end
+
+    local bIdx = 0
+    local tIdx = 0
+
+    pcall(function()
+        local enemies = {} -- Zone-only build: enemy radar scan disabled
+        if not enemies or #enemies == 0 then return end
+
+        local style   = tonumber(_G.AttcModConfig.MapEnemyRadarStyle) or 1
+        local botDiff = (_G.AttcModConfig.MapEnemyBotColor ~= false)
+
+        local colShadow   = _ZP_Color(0.00, 0.00, 0.00, 0.82)
+        local colPureW    = _ZP_Color(1.00, 1.00, 1.00, 1.00)
+        local colEnemyRed = _ZP_Color(1.00, 0.06, 0.14, 1.00)
+        local colBotAmber = _ZP_Color(1.00, 0.68, 0.04, 1.00)
+        local colVehCyan  = _ZP_Color(0.00, 0.95, 1.00, 0.95)
+        local colHpGreen  = _ZP_Color(0.15, 1.00, 0.40, 0.98)
+        local colHpBg     = _ZP_Color(0.05, 0.05, 0.05, 0.85)
+        local colGold     = _ZP_Color(1.00, 0.88, 0.22, 1.00)
+
+        local placedLabels = {}
+
+        for i = 1, #enemies do
+            local e = enemies[i]
+            if e and tonumber(e.x) and tonumber(e.y) then
+                if e.pawn and ATTC_Valid(e.pawn) then
+                    local okEL, liveLoc = pcall(function() return e.pawn:K2_GetActorLocation() end)
+                    if okEL and liveLoc and tonumber(liveLoc.X) then
+                        e.x = tonumber(liveLoc.X)
+                        e.y = tonumber(liveLoc.Y)
+                    end
+                    if style ~= 2 then
+                        local okER, liveRot = pcall(function() return e.pawn:K2_GetActorRotation() end)
+                        if okER and liveRot and tonumber(liveRot.Yaw) then
+                            e.yaw = tonumber(liveRot.Yaw)
+                        end
+                    end
+                end
+
+                local mx, my = worldToMapXY(e.x, e.y)
+                if mx >= 4 and mx <= (mapW - 4) and my >= 4 and my <= (mapH - 4) then
+                    local useBotCol = (e.isAI and botDiff and style ~= 2)
+                    local coreCol   = useBotCol and colBotAmber or colEnemyRed
+
+                    if e.inVeh and style ~= 2 then
+                        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(ep.borders, bIdx, mapCanvas, mx, my, 18.0, 18.0, 45.0, colVehCyan, 102)
+                    end
+
+                    if style ~= 2 and e.yaw and e.isLive ~= false then
+                        local yawRad = math.rad(e.yaw)
+                        local tipX = mx + math.cos(yawRad) * 11.5
+                        local tipY = my + math.sin(yawRad) * 11.5
+                        bIdx = ATTC_ZonePredictive._DrawLineOnPool(ep.borders, bIdx, mapCanvas, mx, my, tipX, tipY, 2.6, colPureW, 103)
+                        bIdx = ATTC_ZonePredictive._DrawLineOnPool(ep.borders, bIdx, mapCanvas, mx, my, tipX, tipY, 1.4, coreCol, 104)
+                    end
+
+                    -- Fotoğraftaki Beyaz Çerçeveli Parlak Kırmızı Yuvarlak Nokta (⚪ + 🔴):
+                    bIdx = ATTC_ZonePredictive._DrawRoundDotOnPool(ep.borders, bIdx, mapCanvas, mx, my, 15.0, colShadow, 104)
+                    bIdx = ATTC_ZonePredictive._DrawRoundDotOnPool(ep.borders, bIdx, mapCanvas, mx, my, 12.6, colPureW, 105)
+                    bIdx = ATTC_ZonePredictive._DrawRoundDotOnPool(ep.borders, bIdx, mapCanvas, mx, my, 8.6, coreCol, 106)
+                    bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(ep.borders, bIdx, mapCanvas, mx, my, 2.4, 2.4, 45.0, colPureW, 107)
+
+                    if style == 3 then
+                        local barW = 20.0
+                        local barH = 3.0
+                        local barY = my - 10.5
+                        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(ep.borders, bIdx, mapCanvas, mx, barY, barW + 2, barH + 1.5, 0.0, colHpBg, 108)
+                        local fillW = math.max(2.0, barW * (e.hpPct or 1.0))
+                        local hpCol = (e.hpPct and e.hpPct < 0.35) and colEnemyRed or colHpGreen
+                        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(ep.borders, bIdx, mapCanvas, (mx - barW * 0.5) + fillW * 0.5, barY, fillW, barH, 0.0, hpCol, 109)
+                    end
+
+                    if style == 1 or style == 3 then
+                        local overlap = false
+                        for k = 1, #placedLabels do
+                            local pl = placedLabels[k]
+                            local ddx = mx - pl.x
+                            local ddy = my - pl.y
+                            if (ddx * ddx + ddy * ddy) < (20.0 * 20.0) then
+                                overlap = true
+                                break
+                            end
+                        end
+                        if not overlap then
+                            placedLabels[#placedLabels + 1] = { x = mx, y = my }
+                            local lblText
+                            if style == 3 then
+                                lblText = string.format("%s [%dm]", e.name or (e.isAI and "BOT" or "Enemy"), e.distM or 0)
+                            else
+                                if e.inVeh then
+                                    lblText = string.format("🚗%dm", e.distM or 0)
+                                elseif e.isAI and botDiff then
+                                    lblText = string.format("🤖%dm", e.distM or 0)
+                                else
+                                    lblText = string.format("%dm", e.distM or 0)
+                                end
+                            end
+                            local lblCol = useBotCol and colGold or colPureW
+                            tIdx = ATTC_ZonePredictive._DrawTextOnPool(ep.texts, tIdx, mapCanvas, mx, my + 12.0, lblText, 8, lblCol, 110)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    ATTC_ZonePredictive._HidePoolItemsFrom(ep.borders, bIdx + 1)
+    ATTC_ZonePredictive._HidePoolItemsFrom(ep.texts, tIdx + 1)
+    return true
+end
+
+-- ============================================================================
+-- ★ HARİTA AÇILINCA ÇIKAN, HARİTA KAPANINCA KAPANAN İNTERAKTİF AÇ/KAPA TUŞU ★
+-- (Sadece 3 hafif buton kutusu çizer; harita halkalarını her karede yeniden çizmez -> 0 Kasma!)
+-- ============================================================================
+function ATTC_ZonePredictive.OnToggleMapEnemyRadarClicked()
+    local now = _AttcNowClock()
+    if (now - (ATTC_ZonePredictive._LastToggleClickAt or -999)) < 0.22 then
+        return
+    end
+    ATTC_ZonePredictive._LastToggleClickAt = now
+
+    _G.AttcModConfig = _G.AttcModConfig or {}
+    _G.AttcModConfig.MapEnemyRadarEnabled = not (_G.AttcModConfig.MapEnemyRadarEnabled ~= false)
+    if _G.SaveModSettings then pcall(_G.SaveModSettings) end
+    ATTC_ZonePredictive.DrawEnemiesOnEntireMap(nil)
+    if Notify then
+        pcall(Notify, _G.AttcModConfig.MapEnemyRadarEnabled
+            and "🟢 Harita Rakip Radarı: AÇIK"
+            or "⚪ Harita Rakip Radarı: KAPALI")
+    end
+end
+
+function ATTC_ZonePredictive.OnCycleMapRadarStyleClicked()
+    local now = _AttcNowClock()
+    if (now - (ATTC_ZonePredictive._LastToggleClickAt or -999)) < 0.22 then
+        return
+    end
+    ATTC_ZonePredictive._LastToggleClickAt = now
+
+    _G.AttcModConfig = _G.AttcModConfig or {}
+    local curStyle = tonumber(_G.AttcModConfig.MapEnemyRadarStyle) or 1
+    local nextStyle = (curStyle % 3) + 1
+    _G.AttcModConfig.MapEnemyRadarStyle = nextStyle
+    if _G.SaveModSettings then pcall(_G.SaveModSettings) end
+    ATTC_ZonePredictive.DrawEnemiesOnEntireMap(nil)
+    if Notify then
+        local names = { [1] = "PRO TAKTİK (Yön + Mesafe)", [2] = "SADE FOTOĞRAF (🔴 Nokta)", [3] = "TAM DETAY (İsim + Can + Mesafe)" }
+        pcall(Notify, "🎨 Harita Radar Stili: " .. (names[nextStyle] or "PRO"))
+    end
+end
+
+function ATTC_ZonePredictive.OnToggleMapZoneRingsClicked()
+    local now = _AttcNowClock()
+    if (now - (ATTC_ZonePredictive._LastToggleClickAt or -999)) < 0.22 then
+        return
+    end
+    ATTC_ZonePredictive._LastToggleClickAt = now
+
+    _G.AttcModConfig = _G.AttcModConfig or {}
+    _G.AttcModConfig.ZonePredictiveMapRings = not (_G.AttcModConfig.ZonePredictiveMapRings ~= false)
+    if _G.AttcModConfig.ZonePredictiveMapRings then
+        _G.AttcModConfig.ZonePredictiveEnabled = true
+    end
+    if _G.SaveModSettings then pcall(_G.SaveModSettings) end
+    ATTC_ZonePredictive.DrawOnEntireMap(nil, ATTC_ZonePredictive.CachedCircles)
+    if Notify then
+        pcall(Notify, _G.AttcModConfig.ZonePredictiveMapRings
+            and "⭕ Harita Güvenli Alan Halkaları: AÇIK"
+            or "⚪ Harita Güvenli Alan Halkaları: KAPALI")
+    end
+end
+
+function ATTC_ZonePredictive._PollMapButtonsTouch(pc, tp, scaleX, scaleY, offX, offY)
+    if not tp or type(tp.hitboxes) ~= "table" or not ATTC_Valid(pc) then return end
+    pcall(function()
+        local gits = ATTC_GetProp(pc, "GetInputTouchState")
+        if type(gits) == "function" then
+            local okT, tx, ty, isDown = pcall(gits, pc, 0)
+            if okT and type(tx) == "number" and type(ty) == "number" then
+                local downNow = (isDown == true or isDown == 1) and (tx > 1 or ty > 1)
+                if downNow and not ATTC_ZonePredictive._WasTouchDown then
+                    ATTC_ZonePredictive._WasTouchDown = true
+                    local cx = tx * (scaleX or 1.0) + (offX or 0.0)
+                    local cy = ty * (scaleY or 1.0) + (offY or 0.0)
+                    for i = 1, #tp.hitboxes do
+                        local b = tp.hitboxes[i]
+                        if b and b.active and b.width > 0 then
+                            if cx >= (b.x - 8) and cx <= (b.x + b.width + 8)
+                                and cy >= (b.y - 8) and cy <= (b.y + b.height + 8) then
+                                if type(b.cb) == "function" then pcall(b.cb) end
+                                break
+                            end
+                        end
+                    end
+                elseif not downNow then
+                    ATTC_ZonePredictive._WasTouchDown = false
+                end
+            end
+        end
+    end)
+end
+
+function ATTC_ZonePredictive.RenderMapToggleButtonsOnly(pc, scaleX, scaleY, offX, offY, vpW, vpH)
+    if not ATTC_ZonePredictive.IsEntireMapOpen() then
+        ATTC_ZonePredictive.HideTopMapOverlay()
+        return false
+    end
+
+    local espCanvas = ATTC_ZonePredictive._ResolveESPCanvas()
+    if not ATTC_Valid(espCanvas) then return false end
+
+    local tp = ATTC_ZonePredictive.TopMapPool
+    if tp.parent ~= espCanvas then
+        tp.borders  = {}
+        tp.texts    = {}
+        tp.hitboxes = {}
+        tp.parent   = espCanvas
+    end
+
+    local bIdx = 0
+    local tIdx = 0
+
+    pcall(function()
+        local canvasW = (vpW or 1920.0) * (scaleX or 1.0)
+        local canvasH = (vpH or 1080.0) * (scaleY or 1.0)
+        local clipMaxX = canvasW - (canvasH * 0.1867) + (offX or 0.0)
+        local clipMinX = clipMaxX - canvasH
+        local clipMinY = (offY or 0.0)
+
+        local panelW = 196.0
+        local btnH   = 32.0
+        local panelX = clipMinX - panelW - 8.0
+        if panelX < 10.0 then panelX = clipMinX + 10.0 end
+        local panelY = clipMinY + 280.0
+
+        local radarOn = (_G.AttcModConfig.MapEnemyRadarEnabled ~= false)
+        local style   = tonumber(_G.AttcModConfig.MapEnemyRadarStyle) or 1
+        local zonesOn = (_G.AttcModConfig.ZonePredictiveEnabled ~= false and _G.AttcModConfig.ZonePredictiveMapRings ~= false)
+        local realCnt = ATTC_ZonePredictive.MapRealEnemyCount or 0
+        local botCnt  = ATTC_ZonePredictive.MapBotEnemyCount or 0
+
+        local colBgDark     = _ZP_Color(0.04, 0.07, 0.12, 0.92)
+        local colBorderOn   = _ZP_Color(0.10, 0.95, 0.48, 0.96)
+        local colBorderOff  = _ZP_Color(0.95, 0.20, 0.28, 0.90)
+        local colBorderCyan = _ZP_Color(0.00, 0.85, 1.00, 0.90)
+        local colWhite      = _ZP_Color(1.00, 1.00, 1.00, 1.00)
+        local colGold       = _ZP_Color(1.00, 0.88, 0.22, 1.00)
+        local colMuted      = _ZP_Color(0.75, 0.82, 0.90, 0.95)
+
+        -- TUŞ 1: RAKİP HARİTA RADARI [AÇIK / KAPALI]
+        local btn1X, btn1Y = panelX, panelY
+        local btn1Col = radarOn and colBorderOn or colBorderOff
+        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(tp.borders, bIdx, espCanvas, btn1X + panelW * 0.5, btn1Y + btnH * 0.5, panelW, btnH, 0.0, colBgDark, 240)
+        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(tp.borders, bIdx, espCanvas, btn1X + 4.0, btn1Y + btnH * 0.5, 5.0, btnH - 4.0, 0.0, btn1Col, 242)
+        local btn1Txt = radarOn and string.format("🟢 RAKİP HARİTA: AÇIK (%d/%d)", realCnt, botCnt) or "🔴 RAKİP HARİTA: KAPALI"
+        tIdx = ATTC_ZonePredictive._DrawTextOnPool(tp.texts, tIdx, espCanvas, btn1X + panelW * 0.5 + 3.0, btn1Y + btnH * 0.5, btn1Txt, 9, radarOn and colWhite or colMuted, 245)
+        tp.hitboxes[1] = { x = btn1X, y = btn1Y, width = panelW, height = btnH, active = true, cb = ATTC_ZonePredictive.OnToggleMapEnemyRadarClicked }
+
+        -- TUŞ 2: STİL DEĞİŞTİRME
+        local btn2X, btn2Y = panelX, btn1Y + btnH + 6.0
+        local styleNames = { [1] = "🎨 STİL: PRO (Yön+Mesafe)", [2] = "🎨 STİL: FOTOĞRAF (🔴 Sade)", [3] = "🎨 STİL: DETAY (İsim+Can)" }
+        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(tp.borders, bIdx, espCanvas, btn2X + panelW * 0.5, btn2Y + btnH * 0.5, panelW, btnH, 0.0, colBgDark, 240)
+        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(tp.borders, bIdx, espCanvas, btn2X + 4.0, btn2Y + btnH * 0.5, 5.0, btnH - 4.0, 0.0, colGold, 242)
+        tIdx = ATTC_ZonePredictive._DrawTextOnPool(tp.texts, tIdx, espCanvas, btn2X + panelW * 0.5 + 3.0, btn2Y + btnH * 0.5, styleNames[style] or styleNames[1], 9, colGold, 245)
+        tp.hitboxes[2] = { x = btn2X, y = btn2Y, width = panelW, height = btnH, active = true, cb = ATTC_ZonePredictive.OnCycleMapRadarStyleClicked }
+
+        -- TUŞ 3: HARİTA ALAN TAHMİNİ [AÇIK / KAPALI]
+        local btn3X, btn3Y = panelX, btn2Y + btnH + 6.0
+        local zCol = zonesOn and colBorderCyan or colBorderOff
+        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(tp.borders, bIdx, espCanvas, btn3X + panelW * 0.5, btn3Y + btnH * 0.5, panelW, btnH, 0.0, colBgDark, 240)
+        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(tp.borders, bIdx, espCanvas, btn3X + 4.0, btn3Y + btnH * 0.5, 5.0, btnH - 4.0, 0.0, zCol, 242)
+        tIdx = ATTC_ZonePredictive._DrawTextOnPool(tp.texts, tIdx, espCanvas, btn3X + panelW * 0.5 + 3.0, btn3Y + btnH * 0.5, zonesOn and "⭕ ALAN TAHMİNİ: AÇIK" or "⚪ ALAN TAHMİNİ: KAPALI", 9, zonesOn and colBorderCyan or colMuted, 245)
+        tp.hitboxes[3] = { x = btn3X, y = btn3Y, width = panelW, height = btnH, active = true, cb = ATTC_ZonePredictive.OnToggleMapZoneRingsClicked }
+
+        ATTC_ZonePredictive._PollMapButtonsTouch(pc, tp, scaleX, scaleY, offX, offY)
+    end)
+
+    ATTC_ZonePredictive._HidePoolItemsFrom(tp.borders, bIdx + 1)
+    ATTC_ZonePredictive._HidePoolItemsFrom(tp.texts, tIdx + 1)
+    return true
+end
+
+-- ============================================================================
+-- ★ SON ALANIN TAM ORTASINA HER ZAMAN RENDER ALINAN 3D KIRMIZI İNFO İŞARETİ ★
+-- (Sıfır kasma için sadece 3D Kırmızı Pin + Harita Açıkken 3 Kutu Tuş günceller!)
+-- ============================================================================
+function ATTC_ZonePredictive.RenderRealtimeHUD(pc, localPlayer)
+    pc = ATTC_Valid(pc) and pc or ATTC_ZoneMath.GetPlayerController()
+    localPlayer = ATTC_Valid(localPlayer) and localPlayer or ATTC_ZoneMath.GetLocalPlayer()
+    if not ATTC_Valid(pc) or not ATTC_Valid(localPlayer) or not _G.ATTC_IsMatchFullyLoadedAndReady(localPlayer) then
+        ATTC_ZonePredictive.HideRedPin3D()
+        ATTC_ZonePredictive.HideTopMapOverlay()
+        return
+    end
+
+    local now = _AttcNowClock()
+    if (now - (ATTC_ZonePredictive.LastRedPinClock or -999)) < 0.028 then
+        return
+    end
+    ATTC_ZonePredictive.LastRedPinClock = now
+
+    local espV2  = rawget(_G, "__ATTC_ESP_V2") or rawget(_G, "AttcEspV2Runtime")
+    local scaleX = (type(espV2) == "table" and espV2._CanvasScaleX) or 1.0
+    local scaleY = (type(espV2) == "table" and espV2._CanvasScaleY) or 1.0
+    local offX   = (type(espV2) == "table" and espV2._CanvasOffsetX) or 0.0
+    local offY   = (type(espV2) == "table" and espV2._CanvasOffsetY) or 0.0
+    local vpW    = (type(espV2) == "table" and espV2._CachedViewportW) or 1920.0
+    local vpH    = (type(espV2) == "table" and espV2._CachedViewportH) or 1080.0
+
+    if not ATTC_ZonePredictive.TargetZone or (now - (ATTC_ZonePredictive.LastCircleCacheAt or -999)) > 1.0 then
+        ATTC_ZonePredictive.LastCircleCacheAt = now
+        local okF, fc = pcall(ATTC_ZoneMath.GetFutureWhiteCircles, 1)
+        if okF and fc and #fc > 0 then
+            ATTC_ZonePredictive.CachedCircles = fc
+            ATTC_ZonePredictive.TargetZone = fc[#fc]
+        end
+    end
+
+    -- Harita açıkken sadece 3 hafif tuşu kontrol et ve her 0.25sn'de bir harita üstü rakipleri/halkaları güncelle:
+    if ATTC_ZonePredictive.IsEntireMapOpen() then
+        pcall(ATTC_ZonePredictive.RenderMapToggleButtonsOnly, pc, scaleX, scaleY, offX, offY, vpW, vpH)
+        if (now - (ATTC_ZonePredictive.LastMapDrawClock or -999)) >= 0.25 then
+            ATTC_ZonePredictive.LastMapDrawClock = now
+            pcall(ATTC_ZonePredictive.DrawOnEntireMap, nil, ATTC_ZonePredictive.CachedCircles)
+            pcall(ATTC_ZonePredictive.DrawEnemiesOnEntireMap, nil)
+        end
+    else
+        ATTC_ZonePredictive.HideTopMapOverlay()
+    end
+
+    if not _G.AttcModConfig or _G.AttcModConfig.ZonePredictiveEnabled == false or _G.AttcModConfig.ZonePredictiveRedPin3D == false then
+        ATTC_ZonePredictive.HideRedPin3D()
+        return
+    end
+
+    local targetZ = ATTC_ZonePredictive.TargetZone
+    if not targetZ or not tonumber(targetZ.X) or not tonumber(targetZ.Y) then
+        ATTC_ZonePredictive.HideRedPin3D()
+        return
+    end
+
+    local canvas = ATTC_ZonePredictive._ResolveESPCanvas()
+    if not ATTC_Valid(canvas) then return end
+
+    local rp = ATTC_ZonePredictive.RedPinPool
+    if rp.parent ~= canvas then
+        rp.borders = {}
+        rp.texts   = {}
+        rp.parent  = canvas
+    end
+
+    pcall(function()
+        local okL, myLoc = pcall(function() return localPlayer:K2_GetActorLocation() end)
+        if not okL or not myLoc or not tonumber(myLoc.X) then return end
+        local myX = tonumber(myLoc.X) or 0
+        local myY = tonumber(myLoc.Y) or 0
+        local myZ = tonumber(myLoc.Z) or 0
+
+        local fx = tonumber(targetZ.X)
+        local fy = tonumber(targetZ.Y)
+        local fr = tonumber(targetZ.R) or 1500
+        local dx = fx - myX
+        local dy = fy - myY
+        local distM = math.max(1, math.floor(math.sqrt(dx * dx + dy * dy) / 100.0 + 0.5))
+        local radM  = math.max(1, math.floor(fr / 100.0 + 0.5))
+
+        local worldVec = MakeFVector(fx, fy, myZ + 40.0)
+        local pix2D = _ZP_V2(0, 0)
+        local validProj = false
+        local projFn = ATTC_GetProp(pc, "ProjectWorldLocationToScreen")
+        if type(projFn) == "function" then
+            local okP, onScr, outV = pcall(projFn, pc, worldVec, pix2D, true)
+            if (type(outV) == "table" or type(outV) == "userdata") and outV.X and outV.Y then
+                pix2D.X, pix2D.Y = outV.X, outV.Y
+            end
+            local px, py = tonumber(pix2D.X) or 0, tonumber(pix2D.Y) or 0
+            validProj = okP and (onScr == true or onScr == 1)
+                and (px ~= 0 or py ~= 0)
+                and px >= -30 and px <= (vpW + 30)
+                and py >= -30 and py <= (vpH + 30)
+        end
+
+        local bIdx = 0
+        local colRedBright = _ZP_Color(1.00, 0.10, 0.18, 0.98)
+        local colRedDark   = _ZP_Color(0.16, 0.01, 0.03, 0.94)
+        local colGold      = _ZP_Color(1.00, 0.92, 0.20, 1.00)
+        local colWhite     = _ZP_Color(1.00, 1.00, 1.00, 1.00)
+
+        local cx, cy = 0, 0
+        local labelX, labelY = 0, 0
+
+        if validProj then
+            cx = pix2D.X * scaleX + offX
+            cy = pix2D.Y * scaleY + offY
+            local diamondY = cy - 52.0
+
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, cx, cy, 7, 7, 45.0, colRedBright, 110)
+            bIdx = ATTC_ZonePredictive._DrawLineOnPool(rp.borders, bIdx, canvas, cx, cy, cx, diamondY + 14.0, 2.5, colRedBright, 110)
+
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, cx, diamondY, 26, 26, 45.0, colRedBright, 111)
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, cx, diamondY, 18, 18, 45.0, colRedDark, 112)
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, cx, diamondY, 7, 7, 45.0, colGold, 113)
+
+            labelX = cx
+            labelY = diamondY - 26.0
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, labelX, labelY, 118, 20, 0.0, colRedDark, 111)
+            bIdx = ATTC_ZonePredictive._DrawLineOnPool(rp.borders, bIdx, canvas, labelX - 59, labelY - 10, labelX + 59, labelY - 10, 2.0, colRedBright, 112)
+        else
+            local yawDeg = 0
+            local getRot = ATTC_GetProp(pc, "GetControlRotation")
+            if type(getRot) == "function" then
+                local okR, rot = pcall(getRot, pc)
+                if okR and rot and rot.Yaw then yawDeg = tonumber(rot.Yaw) or 0 end
+            end
+            local yawRad = math.rad(yawDeg)
+            local fwd = dx * math.cos(yawRad) + dy * math.sin(yawRad)
+            local rgt = -dx * math.sin(yawRad) + dy * math.cos(yawRad)
+            local dirX, dirY = rgt, -fwd
+            local dLen = math.sqrt(dirX * dirX + dirY * dirY)
+            if dLen < 0.001 then dirX, dirY = 0, -1 else dirX, dirY = dirX / dLen, dirY / dLen end
+
+            local cW = vpW * scaleX
+            local cH = vpH * scaleY
+            local halfW = cW * 0.5
+            local halfH = cH * 0.5
+            local maxRX = math.max(100.0, halfW - 85.0)
+            local maxRY = math.max(80.0, halfH - 85.0)
+            local tx = (math.abs(dirX) > 0.0001) and (maxRX / math.abs(dirX)) or 999999.0
+            local ty = (math.abs(dirY) > 0.0001) and (maxRY / math.abs(dirY)) or 999999.0
+            local t = math.min(tx, ty)
+
+            cx = halfW + dirX * t + offX
+            cy = halfH + dirY * t + offY
+
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, cx, cy, 26, 26, 45.0, colRedBright, 111)
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, cx, cy, 18, 18, 45.0, colRedDark, 112)
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, cx, cy, 7, 7, 45.0, colGold, 113)
+
+            local tipX = cx + dirX * 24.0
+            local tipY = cy + dirY * 24.0
+            local perpX, perpY = -dirY * 7.0, dirX * 7.0
+            local baseX = cx + dirX * 14.0
+            local baseY = cy + dirY * 14.0
+            bIdx = ATTC_ZonePredictive._DrawLineOnPool(rp.borders, bIdx, canvas, baseX + perpX, baseY + perpY, tipX, tipY, 3.0, colRedBright, 113)
+            bIdx = ATTC_ZonePredictive._DrawLineOnPool(rp.borders, bIdx, canvas, baseX - perpX, baseY - perpY, tipX, tipY, 3.0, colRedBright, 113)
+
+            labelX = cx
+            labelY = (dirY > 0.3) and (cy - 26.0) or (cy + 26.0)
+            bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(rp.borders, bIdx, canvas, labelX, labelY, 118, 20, 0.0, colRedDark, 111)
+        end
+
+        local tPin = rp.texts[1]
+        if not tPin or not ATTC_Valid(tPin.w) or not ATTC_Valid(tPin.slot) then
+            tPin = ATTC_ZonePredictive._CreateTextOnCanvas(canvas, 10, 114)
+            rp.texts[1] = tPin
+        end
+        if tPin then
+            local infoStr = string.format("★ SON ALAN %dm (R:%dm)", distM, radM)
+            tPin.w:SetText(infoStr)
+            ATTC_ZonePredictive._SetTextColor(tPin.w, colWhite)
+            tPin.slot:SetPosition(_ZP_V2(labelX, labelY))
+            ATTC_ZonePredictive._SetWidgetVis(tPin.w, true)
+        end
+
+        ATTC_ZonePredictive._HidePoolItemsFrom(rp.borders, bIdx + 1)
+        ATTC_ZonePredictive._HidePoolItemsFrom(rp.texts, 2)
+    end)
+end
+
+-- ============================================================================
+-- EKRAN ÜSTÜ (SOL ÜST KÖŞE) TAKTİK GÜVENLİ ALAN RADARI (1000969348.jpg BİREBİR)
+-- ============================================================================
+function ATTC_ZonePredictive.UpdateHudRadar(FutureCircles)
+    if not _G.AttcModConfig or _G.AttcModConfig.ZonePredictiveEnabled == false or _G.AttcModConfig.ZonePredictiveHudRadar == false then
+        ATTC_ZonePredictive.HideHudRadar()
+        return false
+    end
+
+    local lp = ATTC_ZoneMath.GetLocalPlayer()
+    if not ATTC_Valid(lp) or not _G.ATTC_IsMatchFullyLoadedAndReady(lp) then
+        ATTC_ZonePredictive.HideHudRadar()
+        return false
+    end
+
+    if not FutureCircles then
+        local ok, fc = pcall(ATTC_ZoneMath.GetFutureWhiteCircles)
+        if ok then FutureCircles = fc end
+    end
+    if not FutureCircles or #FutureCircles == 0 then
+        ATTC_ZonePredictive.HideHudRadar()
+        return false
+    end
+
+    local canvas = ATTC_ZonePredictive._ResolveESPCanvas()
+    if not ATTC_Valid(canvas) then return false end
+
+    local hp = ATTC_ZonePredictive.HudPool
+    if hp.parent ~= canvas then
+        hp.bg       = nil
+        hp.border   = {}
+        hp.segments = {}
+        hp.lines    = {}
+        hp.texts    = {}
+        hp.parent   = canvas
+    end
+
+    pcall(function()
+        local boxX = 52.0
+        local boxY = 54.0
+        local boxW = 212.0
+        local boxH = 212.0
+        local centerRX = boxX + boxW * 0.5
+        local centerRY = boxY + boxH * 0.5 + 8.0
+        local usableHalf = (boxW * 0.5) - 18.0
+
+        local bIdx = 0
+        bIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(
+            hp.border, bIdx, canvas,
+            boxX + boxW * 0.5, boxY + boxH * 0.5, boxW, boxH, 0.0,
+            _ZP_Color(0.03, 0.05, 0.09, 0.68), 80
+        )
+
+        local bCol = _ZP_Color(0.0, 0.85, 1.0, 0.82)
+        bIdx = ATTC_ZonePredictive._DrawLineOnPool(hp.border, bIdx, canvas, boxX, boxY, boxX + boxW, boxY, 1.8, bCol, 81)
+        bIdx = ATTC_ZonePredictive._DrawLineOnPool(hp.border, bIdx, canvas, boxX + boxW, boxY, boxX + boxW, boxY + boxH, 1.8, bCol, 81)
+        bIdx = ATTC_ZonePredictive._DrawLineOnPool(hp.border, bIdx, canvas, boxX + boxW, boxY + boxH, boxX, boxY + boxH, 1.8, bCol, 81)
+        bIdx = ATTC_ZonePredictive._DrawLineOnPool(hp.border, bIdx, canvas, boxX, boxY + boxH, boxX, boxY, 1.8, bCol, 81)
+        ATTC_ZonePredictive._HidePoolItemsFrom(hp.border, bIdx + 1)
+
+        local outerC = FutureCircles[1]
+        local finalC = FutureCircles[#FutureCircles]
+        local refX = tonumber(outerC.X) or 0
+        local refY = tonumber(outerC.Y) or 0
+        local maxSpan = math.max(tonumber(outerC.R) or 10000, 2500) * 1.12
+
+        local myX, myY = nil, nil
+        if type(lp.K2_GetActorLocation) == "function" then
+            local okL, myLoc = pcall(lp.K2_GetActorLocation, lp)
+            if okL and myLoc and tonumber(myLoc.X) then
+                myX = tonumber(myLoc.X)
+                myY = tonumber(myLoc.Y)
+                local distFromRef = math.max(math.abs(myX - refX), math.abs(myY - refY)) * 1.15
+                if distFromRef > maxSpan and distFromRef < (maxSpan * 2.8) then
+                    maxSpan = distFromRef
+                end
+            end
+        end
+
+        local worldToRadarScale = usableHalf / maxSpan
+        local segIdx  = 0
+        local lineIdx = 0
+        local totalC  = #FutureCircles
+
+        for idx, c in ipairs(FutureCircles) do
+            local wx, wy, wr = tonumber(c.X), tonumber(c.Y), tonumber(c.R)
+            if wx and wy and wr and wr > 0 then
+                local rx = centerRX + (wx - refX) * worldToRadarScale
+                local ry = centerRY + (wy - refY) * worldToRadarScale
+                local rRad = math.max((idx == totalC) and 4.0 or 2.5, wr * worldToRadarScale)
+                local col = ATTC_ZonePredictive._GetPhaseColor(idx, totalC)
+                local numSegs = (rRad > 45) and 24 or ((rRad > 18) and 18 or 12)
+                local thick = (idx == totalC) and 2.6 or 1.9
+
+                segIdx = ATTC_ZonePredictive._DrawCircleOnPool(
+                    hp.segments, segIdx, canvas,
+                    rx, ry, rRad, numSegs, thick, col, (idx == totalC) and 86 or 83,
+                    boxX + 2, boxY + 20, boxX + boxW - 2, boxY + boxH - 2
+                )
+
+                if idx == totalC then
+                    lineIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(hp.lines, lineIdx, canvas, rx, ry, 7, 7, 45.0, col, 87)
+                end
+            end
+        end
+
+        local finalDistM = 0
+        if myX and myY and finalC then
+            local fx, fy = tonumber(finalC.X) or refX, tonumber(finalC.Y) or refY
+            local ddx = fx - myX
+            local ddy = fy - myY
+            finalDistM = math.floor(math.sqrt(ddx * ddx + ddy * ddy) / 100.0 + 0.5)
+
+            local pRx = math.max(boxX + 6, math.min(boxX + boxW - 6, centerRX + (myX - refX) * worldToRadarScale))
+            local pRy = math.max(boxY + 24, math.min(boxY + boxH - 6, centerRY + (myY - refY) * worldToRadarScale))
+            local fRx = centerRX + (fx - refX) * worldToRadarScale
+            local fRy = centerRY + (fy - refY) * worldToRadarScale
+
+            if _G.AttcModConfig.ZonePredictiveGuideLine ~= false then
+                lineIdx = ATTC_ZonePredictive._DrawLineOnPool(
+                    hp.lines, lineIdx, canvas,
+                    pRx, pRy, fRx, fRy, 2.2,
+                    _ZP_Color(1.00, 0.14, 0.20, 0.95), 85
+                )
+            end
+            lineIdx = ATTC_ZonePredictive._DrawBoxOrDiamondOnPool(
+                hp.lines, lineIdx, canvas,
+                pRx, pRy, 6, 6, 45.0,
+                _ZP_Color(0.15, 1.00, 0.35, 1.00), 88
+            )
+        end
+
+        local tTitle = hp.texts[1]
+        if not tTitle or not ATTC_Valid(tTitle.w) or not ATTC_Valid(tTitle.slot) then
+            tTitle = ATTC_ZonePredictive._CreateTextOnCanvas(canvas, 10, 89)
+            hp.texts[1] = tTitle
+        end
+        if tTitle then
+            local finalRadM = math.max(1, math.floor((tonumber(finalC.R) or 1500) / 100.0 + 0.5))
+            local curPhaseNum = (tonumber(outerC.Phase) or 0) + 1
+            local hdrText = string.format("SAFE ZONE [Faz %d] ★ Son:%dm (R:%dm)", curPhaseNum, finalDistM, finalRadM)
+            tTitle.w:SetText(hdrText)
+            ATTC_ZonePredictive._SetTextColor(tTitle.w, _ZP_Color(1.0, 0.95, 0.30, 1.0))
+            tTitle.slot:SetPosition(_ZP_V2(boxX + boxW * 0.5, boxY + 11.0))
+            ATTC_ZonePredictive._SetWidgetVis(tTitle.w, true)
+        end
+
+        ATTC_ZonePredictive._HidePoolItemsFrom(hp.segments, segIdx + 1)
+        ATTC_ZonePredictive._HidePoolItemsFrom(hp.lines, lineIdx + 1)
+        ATTC_ZonePredictive._HidePoolItemsFrom(hp.texts, 2)
+    end)
+    return true
+end
+
+function ATTC_ZonePredictive.ShowFutureWhiteCircles(mapSelf)
+    if mapSelf then ATTC_ZonePredictive._ResolveMapContext(mapSelf) end
+    if not _G.ATTC_IsMatchFullyLoadedAndReady() then
+        return false
+    end
+
+    local Ok, FutureCircles = pcall(function() return ATTC_ZoneMath.GetFutureWhiteCircles() end)
+    if Ok and FutureCircles and #FutureCircles > 0 then
+        ATTC_ZonePredictive.CachedCircles  = FutureCircles
+        ATTC_ZonePredictive.TargetZone     = FutureCircles[#FutureCircles]
+        ATTC_ZonePredictive.LastDrawnPhase = FutureCircles[1].Phase or 0
+        ATTC_ZonePredictive.LastDrawnRad   = math.floor(tonumber(FutureCircles[1].R) or 0)
+    end
+
+    -- 1) Büyük Harita (HoldEntireMapWidget.CanvasPanel_MapImageSize) üzerine çiz:
+    if _G.AttcModConfig and _G.AttcModConfig.ZonePredictiveEnabled ~= false then
+        ATTC_ZonePredictive.DrawOnEntireMap(mapSelf, ATTC_ZonePredictive.CachedCircles)
+        ATTC_ZonePredictive.UpdateHudRadar(ATTC_ZonePredictive.CachedCircles)
+    else
+        ATTC_ZonePredictive.HideCustomMapOverlay()
+        ATTC_ZonePredictive.HideHudRadar()
+    end
+
+    -- 2) Harita açıkken rakipleri de harita üzerine çiz:
+    if ATTC_ZonePredictive.IsEntireMapOpen(mapSelf) then
+        ATTC_ZonePredictive.DrawEnemiesOnEntireMap(mapSelf)
+    end
+
+    pcall(ATTC_ZonePredictive.RenderRealtimeHUD)
+    return true
+end
+
+function ATTC_ZonePredictive.RefreshFutureWhiteCircles(mapSelf)
+    if _G.AttcModConfig and _G.AttcModConfig.ZonePredictiveEnabled == false then
+        ATTC_ZonePredictive.HideFutureWhiteCircles(mapSelf)
+        return false
+    end
+    return ATTC_ZonePredictive.ShowFutureWhiteCircles(mapSelf)
+end
+
+function ATTC_ZonePredictive.ScheduleMapRedraw(mapSelf)
+    pcall(function()
+        ATTC_ZonePredictive._MapClosedByHook = false
+        ATTC_ZonePredictive._MapOpenByHook   = true
+        if mapSelf then ATTC_ZonePredictive._ResolveMapContext(mapSelf) end
+        if not _G.ATTC_IsMatchFullyLoadedAndReady() then return end
+
+        -- Zone-only build: enemy radar scan disabled
+        ATTC_ZonePredictive.ShowFutureWhiteCircles(mapSelf)
+        local ticker = (package and package.loaded and rawget(package.loaded, "common.time_ticker"))
+            or (type(_AttcSafeRequire) == "function" and _AttcSafeRequire("common.time_ticker"))
+            or rawget(_G, "time_ticker")
+        if ticker and type(ticker.AddTimerOnce) == "function" then
+            ticker.AddTimerOnce(0.05, function()
+                ATTC_ZonePredictive.ShowFutureWhiteCircles(mapSelf)
+            end)
+            ticker.AddTimerOnce(0.20, function()
+                ATTC_ZonePredictive.ShowFutureWhiteCircles(mapSelf)
+            end)
+        end
+    end)
+end
+
+local function _AttcPatchEntireMapUITable(tbl)
+    if type(tbl) ~= "table" then return end
+    tbl.ATTC_HideFutureWhiteCircles = function(self)
+        return ATTC_ZonePredictive.HideFutureWhiteCircles(self)
+    end
+    tbl.ATTC_ShowFutureWhiteCircles = function(self)
+        return ATTC_ZonePredictive.ShowFutureWhiteCircles(self)
+    end
+    tbl.ATTC_RefreshFutureWhiteCircles = function(self)
+        return ATTC_ZonePredictive.ShowFutureWhiteCircles(self)
+    end
+
+    -- 1) HandleConstruct / SetWidget / OnSetupUIMarkRoot (%90 yüklenme ekranında çalışır -> SADECE referansları kaydet, widget oluşturma!):
+    for _, initFnName in ipairs({ "HandleConstruct", "SetWidget", "OnSetupUIMarkRoot" }) do
+        local hookFlag = "__attc_zone_" .. initFnName .. "_hooked"
+        if type(tbl[initFnName]) == "function" and not rawget(tbl, hookFlag) then
+            rawset(tbl, hookFlag, true)
+            local origInitFn = tbl[initFnName]
+            tbl[initFnName] = function(self, wArg, ...)
+                local ret = origInitFn(self, wArg, ...)
+                pcall(function()
+                    ATTC_ZonePredictive._ResolveMapContext(self, (initFnName == "HandleConstruct") and wArg or nil)
+                    if _G.ATTC_IsMatchFullyLoadedAndReady() then
+                        ATTC_ZonePredictive.ShowFutureWhiteCircles(self)
+                    end
+                end)
+                return ret
+            end
+        end
+    end
+
+    -- 2) Harita Açılış ve Zoom Fonksiyonları (Maç içinde harita açılınca veya zoom değişince halkaları + rakipleri çiz!):
+    for _, fnName in ipairs({
+        "ShowEntiremap", "OnShowUI",
+        "ResizeAndRedrawMap", "ChangeMapSize", "HandleSliderValueChange",
+        "HandleBtnZoomIn", "HandleBtnZoomOut", "RepositionMarkerAndPin"
+    }) do
+        local hookFlag = "__attc_zone_" .. fnName .. "_hooked"
+        if type(tbl[fnName]) == "function" and not rawget(tbl, hookFlag) then
+            rawset(tbl, hookFlag, true)
+            local origFn = tbl[fnName]
+            tbl[fnName] = function(self, ...)
+                ATTC_ZonePredictive._MapClosedByHook = false
+                ATTC_ZonePredictive._ResolveMapContext(self)
+                local ret = origFn(self, ...)
+                if _G.ATTC_IsMatchFullyLoadedAndReady() then
+                    if fnName == "ShowEntiremap" or fnName == "OnShowUI" then
+                        ATTC_ZonePredictive.ScheduleMapRedraw(self)
+                    else
+                        ATTC_ZonePredictive.DrawOnEntireMap(self, ATTC_ZonePredictive.CachedCircles)
+                        ATTC_ZonePredictive.DrawEnemiesOnEntireMap(self)
+                    end
+                end
+                return ret
+            end
+        end
+    end
+
+    -- 3) Haritanın "Uçuş Rotası" (OnClickReShowRouteBtn) tuşuna basıldığında da Rakip Radarını Aç/Kapa yap:
+    if type(tbl.OnClickReShowRouteBtn) == "function" and not rawget(tbl, "__attc_route_btn_toggle_hooked") then
+        rawset(tbl, "__attc_route_btn_toggle_hooked", true)
+        local origRouteBtn = tbl.OnClickReShowRouteBtn
+        tbl.OnClickReShowRouteBtn = function(self, ...)
+            pcall(ATTC_ZonePredictive.OnToggleMapEnemyRadarClicked)
+            return origRouteBtn(self, ...)
+        end
+    end
+
+    -- 4) Harita Kapanış Fonksiyonları:
+    for _, closeFnName in ipairs({ "HandleHideAllUI", "OnHideUI", "HideEntiremap", "OnDestroy" }) do
+        local closeFlag = "__attc_zone_close_" .. closeFnName .. "_hooked"
+        if type(tbl[closeFnName]) == "function" and not rawget(tbl, closeFlag) then
+            rawset(tbl, closeFlag, true)
+            local origCloseFn = tbl[closeFnName]
+            tbl[closeFnName] = function(self, ...)
+                ATTC_ZonePredictive._MapClosedByHook = true
+                ATTC_ZonePredictive._MapOpenByHook   = false
+                pcall(ATTC_ZonePredictive.HideTopMapOverlay)
+                return origCloseFn(self, ...)
+            end
+        end
+    end
+end
+
+function ATTC_ZonePredictive.HookEntireMapUI(allowRequire)
+    pcall(function()
+        -- 2 Prompt önceki (1000969348.jpg) çalışan orijinal EntireMapUI & MapUIBase kancası:
+        for _, mapModName in ipairs({
+            "GameLua.Mod.BaseMod.Client.Map.MapUI.EntireMapUI",
+            "GameLua.Mod.BaseMod.Client.Map.MapUI.MapUIBase",
+        }) do
+            local m = package and package.loaded and rawget(package.loaded, mapModName)
+            if not m and allowRequire ~= false and type(_AttcSafeRequire) == "function" then
+                m = _AttcSafeRequire(mapModName)
+            end
+            if type(m) == "table" then
+                if type(m.__inner_impl) == "table" then
+                    _AttcPatchEntireMapUITable(m.__inner_impl)
+                end
+                _AttcPatchEntireMapUITable(m)
+            end
+        end
+
+        for _, bwName in ipairs({ "BatttleWindowMgr", "BattleWindowMgr" }) do
+            local bwm = rawget(_G, bwName)
+            if type(bwm) == "table" then
+                if type(bwm.ShowUI) == "function" and not bwm.__attc_map_show_hooked then
+                    bwm.__attc_map_show_hooked = true
+                    local origBShow = bwm.ShowUI
+                    bwm.ShowUI = function(winName, ...)
+                        local ret = origBShow(winName, ...)
+                        if tostring(winName or ""):lower():find("entiremap") then
+                            ATTC_ZonePredictive.ScheduleMapRedraw(nil)
+                        end
+                        return ret
+                    end
+                end
+                if type(bwm.HideUI) == "function" and not bwm.__attc_map_hide_hooked then
+                    bwm.__attc_map_hide_hooked = true
+                    local origBHide = bwm.HideUI
+                    bwm.HideUI = function(winName, ...)
+                        if tostring(winName or ""):lower():find("entiremap") then
+                            ATTC_ZonePredictive._MapClosedByHook = true
+                            ATTC_ZonePredictive._MapOpenByHook   = false
+                            pcall(ATTC_ZonePredictive.HideTopMapOverlay)
+                        end
+                        return origBHide(winName, ...)
+                    end
+                end
+            end
+        end
+
+        local _, liveMap, _ = ATTC_ZonePredictive._ResolveMapContext()
+        if type(liveMap) == "table" then
+            _AttcPatchEntireMapUITable(liveMap)
+        end
+    end)
+end
+
+function ATTC_ZonePredictive.SetEnabled(enableVal)
+    _G.AttcModConfig.ZonePredictiveEnabled = (enableVal == true)
+    if _G.SaveModSettings then pcall(_G.SaveModSettings) end
+    ATTC_ZonePredictive.HookEntireMapUI(true)
+    if _G.AttcModConfig.ZonePredictiveEnabled then
+        ATTC_ZonePredictive.LastDrawnPhase = -999
+        ATTC_ZonePredictive.LastDrawnRad = -999
+        local ok = ATTC_ZonePredictive.ShowFutureWhiteCircles()
+        if Notify then
+            pcall(Notify, ok and "🟢 Safe Zone: AKTİF (Harita + Taktik Radar + 3D Kırmızı Son Alan Info)" or "🟢 Safe Zone: AKTİF (Alan Bekleniyor)")
+        end
+    else
+        ATTC_ZonePredictive.HideFutureWhiteCircles()
+        ATTC_ZonePredictive.HideHudRadar()
+        ATTC_ZonePredictive.HideRedPin3D()
+        ATTC_ZonePredictive.LastDrawnPhase = -999
+        ATTC_ZonePredictive.LastDrawnRad = -999
+        if Notify then
+            pcall(Notify, "⚪ Safe Zone: KAPALI")
+        end
+    end
+end
+
+function ATTC_ZonePredictive.TickInMatch(hasValidLocalPlayer)
+    pcall(function()
+        if not hasValidLocalPlayer then
+            _G.__AttcLastReadyPawn = nil
+            _G.__AttcPawnFirstSeenClock = nil
+            ATTC_ZonePredictive.KnownMapEnemies   = {}
+            ATTC_ZonePredictive.CachedMapEnemies  = {}
+            ATTC_ZonePredictive.HideFutureWhiteCircles()
+            ATTC_ZonePredictive.HideTopMapOverlay()
+            ATTC_ZonePredictive.HideMapEnemiesOverlay()
+            ATTC_ZonePredictive.HideHudRadar()
+            ATTC_ZonePredictive.HideRedPin3D()
+            ATTC_ZonePredictive.LastDrawnPhase = -999
+            ATTC_ZonePredictive.LastDrawnRad = -999
+            return
+        end
+
+        local lp = ATTC_ZoneMath.GetLocalPlayer()
+        if not _G.ATTC_IsMatchFullyLoadedAndReady(lp) then
+            return
+        end
+
+        ATTC_ZonePredictive.HookEntireMapUI(true)
+        pcall(ATTC_ZonePredictive.RenderRealtimeHUD)
+
+        local now = _AttcNowClock()
+        -- Arka planda saniyede 1 kez tüm rakiplerin son konumunu KnownMapEnemies hafızasına kaydet (400m dışına çıkan rakipleri kaçırmamak için):
+        if false and _G.AttcModConfig and _G.AttcModConfig.MapEnemyRadarEnabled ~= false and (now - (ATTC_ZonePredictive.LastBgTrackClock or -999)) >= 0.85 then
+            ATTC_ZonePredictive.LastBgTrackClock = now
+            pcall(ATTC_ZonePredictive.ScanMapEnemies, nil, lp, false)
+        end
+
+        if (now - (ATTC_ZonePredictive.LastHudDrawClock or 0)) >= 0.35 then
+            ATTC_ZonePredictive.LastHudDrawClock = now
+            if _G.AttcModConfig and _G.AttcModConfig.ZonePredictiveEnabled ~= false then
+                local okC, fc = pcall(ATTC_ZoneMath.GetFutureWhiteCircles)
+                if okC and fc and #fc > 0 then
+                    ATTC_ZonePredictive.CachedCircles = fc
+                    ATTC_ZonePredictive.TargetZone = fc[#fc]
+                    ATTC_ZonePredictive.UpdateHudRadar(fc)
+                    -- Harita açık olsun ya da olmasın CanvasPanel_MapImageSize hazırsa alan halkalarını haritaya çiz:
+                    ATTC_ZonePredictive.DrawOnEntireMap(nil, fc)
+                else
+                    ATTC_ZonePredictive.HideHudRadar()
+                end
+            else
+                ATTC_ZonePredictive.HideHudRadar()
+                ATTC_ZonePredictive.HideCustomMapOverlay()
+            end
+        end
+    end)
+end
+
+ATTC_ZonePredictive.HookEntireMapUI(true)
+
+)__MIRSTAR_ZONE_PREDICTIVE__";
+
 static const MirStarLuaModule kMirStarLuaModules[] = {
     {"06_MirStar_uc.lua", kMirStarUCSpoof},
     {"03_MirStar_wardrobe.lua", kMirStarWardrobe},
@@ -7719,6 +10470,7 @@ static const MirStarLuaModule kMirStarLuaModules[] = {
     {"08_full_items_lite_hooks.lua", kMirStarFullItemsLiteHooks},
     {"08_full_items_lite_head.lua", kMirStarFullItemsLiteHead},
     {"08_full_items_lite_tail.lua", kMirStarFullItemsLiteTail},
+    {"09_MirStar_zone_predictive.lua", kMirStarZonePredictive},
 };
 static const size_t kMirStarLuaModuleCount = sizeof(kMirStarLuaModules) / sizeof(kMirStarLuaModules[0]);
 
@@ -9780,6 +12532,21 @@ static void MirStarFlushPendingLuaOnGameThread(bool fromSafeObj, bool canPinGame
     }
 }
 
+static bool MirStarExecuteLuaOnState(void *L, const char *script, const char *name);
+static void MirStarZonePredictiveTick(void) {
+    static CFAbsoluteTime s_lastZoneTick = 0.0;
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if ((now - s_lastZoneTick) < 0.25) return;
+    s_lastZoneTick = now;
+    if (!g_luaSkinsInjected) return;
+    void *L = g_luaPreferredL ? g_luaPreferredL : g_luaInjectedVmPtr;
+    if (!L) return;
+    static const char kZoneTickLua[] =
+        "if _G.ATTC_ZonePredictive and type(_G.ATTC_ZonePredictive.TickInMatch)=='function' then "
+        "pcall(_G.ATTC_ZonePredictive.TickInMatch, true) end\n";
+    (void)MirStarExecuteLuaOnState(L, kZoneTickLua, "MirStarZonePredictiveTick");
+}
+
 static void Hk_MirStarHudTick(void *pObj, float deltaTime) {
     MirStarHudTick_t origTick = nullptr;
     bool isSafeObj = false;
@@ -9807,6 +12574,9 @@ static void Hk_MirStarHudTick(void *pObj, float deltaTime) {
     }
     if (origTick) {
         origTick(pObj, deltaTime);
+    }
+    if (isSafeObj) {
+        MirStarZonePredictiveTick();
     }
 }
 
@@ -10481,6 +13251,7 @@ static int MirStarLuaSkinsModuleStage(const char *name) {
     if (strstr(name, "08_full_items_lite_head") != nullptr) return 4;
     if (strstr(name, "08_full_items_lite_data_") != nullptr) return 4;
     if (strcmp(name, "08_full_items_lite_tail.lua") == 0) return 5;
+    if (strcmp(name, "09_MirStar_zone_predictive.lua") == 0) return 5;
     return -1;
 }
 
