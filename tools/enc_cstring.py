@@ -24,11 +24,15 @@ for _ in range(ncmds):
         nsects = struct.unpack_from("<I", data, off + 64)[0]
         soff = off + 72
         for _ in range(nsects):
-            if data[soff:soff + 16].split(b"\0")[0] == b"__cstring":
-                target = (struct.unpack_from("<Q", data, soff + 32)[0],
-                          struct.unpack_from("<Q", data, soff + 40)[0],
-                          struct.unpack_from("<I", data, soff + 48)[0])
-                break
+    if data[soff:soff + 16].split(b"\0")[0] == b"__cstring":
+        target = (
+            struct.unpack_from("<Q", data, soff + 32)[0],
+            struct.unpack_from("<Q", data, soff + 40)[0],
+            struct.unpack_from("<I", data, soff + 48)[0]
+        )
+        break
+
+    soff += 80
     if target:
         break
     off += cmdsize
