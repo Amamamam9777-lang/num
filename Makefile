@@ -29,7 +29,7 @@ $(TWEAK_NAME)_LDFLAGS = -Wl,-undefined,dynamic_lookup
 
 ifneq ($(NO_ENC),1)
 after-$(THEOS_CURRENT_INSTANCE)-all::
- @python3 tools/enc_cstring.py $(if $(ENC_STRONG),--strong,) $(THEOS_OBJ_DIR)/$(THEOS_CURRENT_ARCH)/$HMOOD_FUCK_MAX.dylib
+	@python3 tools/enc_cstring.py $(if $(ENC_STRONG),--strong,) $(THEOS_OBJ_DIR)/$(THEOS_CURRENT_ARCH)/HMOOD_FUCK_MAX.dylib
 endif
 
 include $(THEOS_MAKE_PATH)/tweak.mk
