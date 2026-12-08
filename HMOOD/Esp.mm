@@ -1123,12 +1123,32 @@ void Drawesp() {
                                 ImGui::GetIO().DisplaySize.y / viewportHeight);
     int localTeamID = lp->TeamID;
     static std::vector<ASTExtraPlayerCharacter*> cache;
-    static float lastUpdate = 0.f;
-    float now = ImGui::GetTime();
+    static float lastUpdate = -1.f;
+    static ASTExtraPlayerCharacter* cachedLocalPlayer = nullptr;
+    static int cachedLocalTeam = -1;
+    const float now = ImGui::GetTime();
     std::vector<ASTExtraPlayerCharacter*> tmp;
 
-    if (now - lastUpdate > 0.7f) { GetAllActors(tmp); cache.clear(); for (auto* a : tmp) { if (!a || !a->RootComponent) continue; if (a == lp) continue; if (a->bDead) continue; if (a->TeamID == localTeamID) continue; cache.push_back(a); }
-
+    // Rebuild the actor snapshot frequently so removed/dead actors do not remain
+    // in the ESP cache. Also invalidate immediately when the local pawn/team changes.
+    if (cachedLocalPlayer != lp || cachedLocalTeam != localTeamID) {
+        cache.clear();
+        cachedLocalPlayer = lp;
+        cachedLocalTeam = localTeamID;
+        lastUpdate = -1.f;
+    }
+    if (lastUpdate < 0.f || now - lastUpdate >= 0.15f) {
+        GetAllActors(tmp);
+        cache.clear();
+        cache.reserve(tmp.size());
+        for (auto* a : tmp) {
+            if (!a || a == lp || !a->RootComponent) continue;
+            if (a->bDead || a->bHidden) continue;
+            if (a->TeamID == localTeamID) continue;
+            // Keep knocked players (NearDeathBreath > 0), but remove fully eliminated ones.
+            if (a->Health <= 0.f && a->NearDeathBreath <= 0.f) continue;
+            cache.push_back(a);
+        }
         lastUpdate = now;
     }
     bool isVisible = false;
@@ -1142,7 +1162,8 @@ void Drawesp() {
 
     for (auto* p : cache) {
     if (!p || !p->RootComponent) continue;
-    if (p->bDead) continue;
+    if (p->bDead || p->bHidden) continue;
+    if (p->Health <= 0.f && p->NearDeathBreath <= 0.f) continue;
     if (!imgui::ESP) continue;
 
     bool isBot = (p->bIsAI || p->bEnsure);

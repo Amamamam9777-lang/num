@@ -805,6 +805,7 @@ const char* TranslateMenuText(const char* value) { return MenuLocale::tr(value);
 
 namespace CyberMenu {
 // HMOOD__TG@i_8_f
+    static bool fullHackMode = false;
 
 
     static const ImU32 Red = IM_COL32(255, 255, 255, 255);
@@ -1429,23 +1430,35 @@ namespace CyberMenu {
             c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(468, 5), c.p(468 + w, 5 + h),
                            {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 255));
         }
-        const char* labels[] = {"News", "Visuals", "Aimbot", "Memory", "Settings"};
-        const int glyphs[] = {Information, Eye, Target, MemoryChip, Gear};
-        const float x0 = 20.f, y = 103.f, gap = 18.f, w = 184.f, h = 50.f;
-        for (int i = 0; i < 5; ++i) {
+        const int safePages[] = {1, 2, 4};
+        const char* safeLabels[] = {"Visuals", "Aimbot", "Settings"};
+        const int safeGlyphs[] = {Eye, Target, Gear};
+        // News is intentionally removed from both menu modes.
+        const int fullPages[] = {1, 2, 3, 4};
+        const char* fullLabels[] = {"Visuals", "Aimbot", "Memory", "Settings"};
+        const int fullGlyphs[] = {Eye, Target, MemoryChip, Gear};
+        const char* pageTitles[] = {"", "Visuals", "Aimbot", "Memory", "Settings"};
+        const int count = fullHackMode ? 4 : 3;
+        const float y = 103.f, gap = 18.f, h = 50.f;
+        const float w = fullHackMode ? 220.f : 270.f;
+        const float x0 = fullHackMode ? 45.f : 152.f;
+        for (int i = 0; i < count; ++i) {
+            const int targetPage = fullHackMode ? fullPages[i] : safePages[i];
+            const char* label = fullHackMode ? fullLabels[i] : safeLabels[i];
+            const int glyph = fullHackMode ? fullGlyphs[i] : safeGlyphs[i];
             const float x = x0 + i * (w + gap);
-            const bool active = page == i;
+            const bool active = page == targetPage;
             const ImU32 edge = IM_COL32(255, 255, 255, active ? 255 : 225);
             c.dl->AddRect(c.p(x, y), c.p(x + w, y + h), edge, 14.f * c.scale, 0,
                           (active ? 2.8f : 1.8f) * c.scale);
-            icon(c, glyphs[i], x + 17.f, y + 13.f, 24.f, White);
-            c.text(x + 54.f, y + 14.f, labels[i], 20.f, White, 120.f);
-            if (hit(c, (std::string("##wolf_tab_") + std::to_string(i)).c_str(), x, y, w, h))
-                page = i;
+            icon(c, glyph, x + 17.f, y + 13.f, 24.f, White);
+            c.text(x + 54.f, y + 14.f, label, 20.f, White, w - 68.f);
+            if (hit(c, (std::string("##wolf_tab_") + std::to_string(targetPage)).c_str(), x, y, w, h))
+                page = targetPage;
         }
         c.dl->AddRect(c.p(20, 166), c.p(1004, 660), IM_COL32(255, 255, 255, 255),
                       17.f * c.scale, 0, 2.1f * c.scale);
-        c.text(43, 178, labels[page], 21.f, White, 300.f);
+        c.text(43, 178, pageTitles[ImClamp(page, 0, 4)], 21.f, White, 300.f);
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
     }
 
@@ -2046,6 +2059,7 @@ namespace CyberMenu {
         };
         for (int i = 0; i < 10; ++i) {
             Row& row = rows[i];
+            if (i == 1 && !fullHackMode) continue;
             const bool available = row.value && (i != 1 || (Settings::Aimbot::Tick && Settings::Aimbot::AimMethod != 0)) &&
                                    (i != 4 || Settings::Aimbot::Tick);
             if (toggle(c, row.name, row.id, row.value ? row.value : &absent, 287, 201 + i * 37.f,
@@ -2101,8 +2115,9 @@ namespace CyberMenu {
             Settings::Aimbot::AimMethod = 2;
             saveAimSettings();
         }
-        if (slider(c, "##a_probability", "Hit Probability", &追踪概率, 0, 100,
-                   603, 503, 365, Percent, enabled && Enable, "Enable Silent Aim to adjust hit probability"))
+        if (fullHackMode && slider(c, "##a_probability", "Hit Probability", &追踪概率, 0, 100,
+                                   603, 503, 365, Percent, enabled && Enable,
+                                   "Enable Silent Aim to adjust hit probability"))
             saveAimSettings();
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
         if (ImGui::BeginPopup("Aim options")) {
@@ -2312,14 +2327,22 @@ namespace CyberMenu {
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar();
+        panel(c, 644, 572, 313, 40);
+        icon(c, Gear, 656, 583, 18);
+        c.text(686, 582, fullHackMode ? "SAFE MODE" : "FULLHACK", 18, White, 250);
+        if (hit(c, "##fullhack_mode_toggle", 644, 572, 313, 40, true,
+                fullHackMode ? "Return to Safe Mode" : "Show all menu sections")) {
+            fullHackMode = !fullHackMode;
+            if (!fullHackMode) {
+                Enable = false;
+                Settings::Aimbot::SilentAim = false;
+                saveAimSettings();
+            }
+        }
     }
 
 // HMOOD__TG@i_8_f
 
-
-    static void news(const Canvas& c) {
-        c.text(27, 222, "Initial release 1.0 - WOLF 2026 (5th Anniversary)", 19.f, White, 930.f);
-    }
 
     static void render() {
         static PageMotion motion;
@@ -2353,7 +2376,17 @@ namespace CyberMenu {
         if (visible) {
             Canvas c{ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), scale};
             ImGui::SetWindowFontScale(ImClamp(scale * 1.5f, .7f, 1.5f));
-            static int page = 0;
+            static int page = 1;
+            static bool safeModeApplied = false;
+            if (!safeModeApplied) {
+                safeModeApplied = true;
+                if (!fullHackMode && Enable) {
+                    Enable = false;
+                    Settings::Aimbot::SilentAim = false;
+                    saveAimSettings();
+                }
+            }
+            if (!fullHackMode && page != 1 && page != 2 && page != 4) page = 1;
             motion.update(page);
             frame(c, page);
             Settings::Tab = page;
@@ -2370,9 +2403,6 @@ namespace CyberMenu {
             const int firstContentVertex = c.dl->VtxBuffer.Size;
             c.dl->PushClipRect(c.p(21, 210), c.p(1003, 659), true);
             switch (page) {
-            case 0:
-                news(pageCanvas);
-                break;
             case 1:
                 visual(content);
                 break;
