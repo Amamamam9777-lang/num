@@ -1156,14 +1156,16 @@ namespace CyberMenu {
         MemoryChip
     };
 
+    // Small repeated wolf tiles are intentionally hidden. The main centered
+    // menu logo (frame()) and the floating menu opener (DrawMenuHudBadge())
+    // are drawn independently and remain visible.
     static void icon(const Canvas& c, int kind, float x, float y, float size, ImU32 color = Red) {
+        (void)c;
         (void)kind;
+        (void)x;
+        (void)y;
+        (void)size;
         (void)color;
-        if (size <= 0.f) return;
-        Reference& wolf = artwork(2);
-        if (!wolf.texture) return;
-        c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(x, y), c.p(x + size, y + size),
-                       ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 255));
     }
 
 // HMOOD__TG@i_8_f
@@ -2227,11 +2229,13 @@ namespace CyberMenu {
         icon(c, NameCard, 294, 184, 18, Cyan);
         c.text(325, 182, "LICENSE", 18, Cyan, 260);
         c.text(295, 226, "EXPIRES", 16, Muted, 106);
-        c.text(412, 226, "--", 16, White);
+        const char* licenseExpiry = WOLFLicenseExpiry();
+        c.text(412, 226, (licenseExpiry && licenseExpiry[0]) ? licenseExpiry : "NOT PROVIDED", 13, White, 180);
         c.text(295, 264, "DEVICE", 16, Muted, 106);
         c.text(412, 264, st.device.c_str(), 16, White, 180);
         c.text(295, 303, "KEY", 16, Muted, 106);
-        c.text(412, 303, "NOT CONFIGURED", 15, Muted, 180);
+        const char* licenseKey = WOLFLicenseCurrentKey();
+        c.text(412, 303, (licenseKey && licenseKey[0]) ? licenseKey : "NOT CONFIGURED", 12, White, 180);
         icon(c, Gamepad, 645, 184, 18);
         c.text(676, 182, "GAME MODE", 18, Red, 278);
         c.text(645, 226, "LOCAL MODE", 19, White, 300);

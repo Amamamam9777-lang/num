@@ -9,6 +9,59 @@ static NSString * const kWolfDeviceID = @"WOLFDeviceID";
 static std::atomic_bool gWolfReady(false);
 static std::atomic_bool gWolfChecking(false);
 static NSString *gWolfMessage = @"Enter your license key";
+static NSString *gWolfExpiry = @"";
+
+static NSString *WolfExpiryString(id object) {
+    if (![object isKindOfClass:NSDictionary.class]) return @"";
+    NSDictionary *dict = (NSDictionary *)object;
+    id raw = nil;
+    for (NSString *name in @[@"expires_at", @"expiresAt", @"expires", @"expiry",
+                              @"expiration", @"valid_until", @"validUntil", @"expiry_date",
+                              @"expiration_date", @"expire_at", @"expireAt", @"expires_on", @"valid_to"]) {
+        raw = dict[name];
+        if (raw && raw != [NSNull null]) break;
+        raw = nil;
+    }
+    if (!raw && [dict[@"license"] isKindOfClass:NSDictionary.class])
+        return WolfExpiryString(dict[@"license"]);
+    if (!raw) return @"";
+    if ([raw isKindOfClass:NSNumber.class]) {
+        NSTimeInterval seconds = [raw doubleValue];
+        if (seconds > 0 && seconds < 100000000000.0) {
+            NSDateFormatter *formatter = [NSDateFormatter new];
+            formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            formatter.timeZone = NSTimeZone.localTimeZone;
+            formatter.dateFormat = @"yyyy-MM-dd HH:mm";
+            return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:seconds]] ?: @"";
+        }
+    }
+    if ([raw isKindOfClass:NSString.class]) {
+        NSString *value = (NSString *)raw;
+        if (value.length == 0) return @"";
+        NSScanner *scanner = [NSScanner scannerWithString:value];
+        double numericExpiry = 0;
+        if ([scanner scanDouble:&numericExpiry] && scanner.isAtEnd &&
+            numericExpiry > 0 && numericExpiry < 100000000000.0) {
+            NSDateFormatter *formatter = [NSDateFormatter new];
+            formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            formatter.timeZone = NSTimeZone.localTimeZone;
+            formatter.dateFormat = @"yyyy-MM-dd HH:mm";
+            return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:numericExpiry]] ?: value;
+        }
+        // Preserve server-provided human-readable expiry if it is not ISO-8601.
+        NSISO8601DateFormatter *iso = [NSISO8601DateFormatter new];
+        NSDate *date = [iso dateFromString:value];
+        if (date) {
+            NSDateFormatter *formatter = [NSDateFormatter new];
+            formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            formatter.timeZone = NSTimeZone.localTimeZone;
+            formatter.dateFormat = @"yyyy-MM-dd HH:mm";
+            return [formatter stringFromDate:date] ?: value;
+        }
+        return value;
+    }
+    return @"";
+}
 
 static NSString *WolfDeviceIdentifier(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -59,6 +112,14 @@ static void WolfSendLicenseRequest(NSString *key, BOOL saveOnSuccess) {
             if (ok) {
                 gWolfReady.store(true);
                 gWolfMessage = @"License activated";
+                NSString *expiry = WolfExpiryString(object);
+                if (expiry.length > 0) {
+                    gWolfExpiry = expiry;
+                    [NSUserDefaults.standardUserDefaults setObject:expiry forKey:@"WOLFLicenseExpiry"];
+                    [NSUserDefaults.standardUserDefaults synchronize];
+                } else {
+                    gWolfExpiry = [NSUserDefaults.standardUserDefaults stringForKey:@"WOLFLicenseExpiry"] ?: @"";
+                }
                 if (saveOnSuccess) {
                     [NSUserDefaults.standardUserDefaults setObject:key forKey:kWolfSavedKey];
                     [NSUserDefaults.standardUserDefaults synchronize];
@@ -70,6 +131,8 @@ static void WolfSendLicenseRequest(NSString *key, BOOL saveOnSuccess) {
                 if ([reason isEqualToString:@"revoked"] || [reason isEqualToString:@"expired"] ||
                     [reason isEqualToString:@"device_mismatch"] || [reason isEqualToString:@"invalid_key"]) {
                     [NSUserDefaults.standardUserDefaults removeObjectForKey:kWolfSavedKey];
+                    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WOLFLicenseExpiry"];
+                    gWolfExpiry = @"";
                     [NSUserDefaults.standardUserDefaults synchronize];
                 }
             }
@@ -90,6 +153,17 @@ bool WOLFLicenseIsChecking(void) { return gWolfChecking.load(); }
 
 const char *WOLFLicenseMessage(void) {
     return gWolfMessage.UTF8String ?: "Enter your license key";
+}
+
+const char *WOLFLicenseCurrentKey(void) {
+    NSString *key = [NSUserDefaults.standardUserDefaults stringForKey:kWolfSavedKey] ?: @"";
+    return key.UTF8String ?: "";
+}
+
+const char *WOLFLicenseExpiry(void) {
+    if (gWolfExpiry.length == 0)
+        gWolfExpiry = [NSUserDefaults.standardUserDefaults stringForKey:@"WOLFLicenseExpiry"] ?: @"";
+    return gWolfExpiry.UTF8String ?: "";
 }
 
 void WOLFLicenseSubmit(const char *key) {
