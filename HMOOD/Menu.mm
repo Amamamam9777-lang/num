@@ -495,7 +495,6 @@ namespace MenuLocale {
             {"device", {{"ئامێر", "设备", "Устройство", "الجهاز", "डिवाइस", "Cihaz"}}},
             {"key", {{"کلیل", "密钥", "Ключ", "المفتاح", "कुंजी", "Anahtar"}}},
             {"not configured", {{"ڕێک نەخراوە", "未配置", "Не настроено", "غير مهيأ", "सेट नहीं है", "Yapılandırılmadı"}}},
-            {"game mode", {{"دۆخی یاری", "游戏模式", "Режим игры", "وضع اللعبة", "खेल मोड", "Oyun modu"}}},
             {"local mode", {{"دۆخی ناوخۆیی", "本地模式", "Локальный режим", "وضع محلي", "स्थानीय मोड", "Yerel mod"}}},
             {"no license service", {{"خزمەتگوزاری مۆڵەت نییە", "未连接授权服务", "Нет сервиса лицензий", "لا توجد خدمة ترخيص", "लाइसेंस सेवा नहीं है", "Lisans hizmeti yok"}}},
             {"open mode", {{"کردنەوەی دۆخ", "打开模式", "Открыть режим", "فتح الوضع", "मोड खोलें", "Modu aç"}}},
@@ -1430,6 +1429,10 @@ namespace CyberMenu {
             c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(468, 5), c.p(468 + w, 5 + h),
                            {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 255));
         }
+        const ImU32 modeColor = fullHackMode ? IM_COL32(255, 55, 65, 255)
+                                              : IM_COL32(55, 220, 105, 255);
+        const char* modeLabel = fullHackMode ? "FULLHACK RISK BAN" : "SAFE-MODE";
+        c.text(566, 34, modeLabel, 17.f, modeColor, 270.f);
         const int safePages[] = {1, 2, 4};
         const char* safeLabels[] = {"Visuals", "Aimbot", "Settings"};
         const int safeGlyphs[] = {Eye, Target, Gear};
@@ -2238,7 +2241,6 @@ namespace CyberMenu {
     static void settings(const Canvas& c) {
         const Stats& st = stats();
         panel(c, 278, 168, 329, 187);
-        panel(c, 626, 168, 350, 187);
         panel(c, 278, 373, 329, 203);
         panel(c, 626, 373, 350, 203);
         icon(c, NameCard, 294, 184, 18, Cyan);
@@ -2251,14 +2253,6 @@ namespace CyberMenu {
         c.text(295, 303, "KEY", 16, Muted, 106);
         const char* licenseKey = WOLFLicenseCurrentKey();
         c.text(412, 303, (licenseKey && licenseKey[0]) ? licenseKey : "NOT CONFIGURED", 12, White, 180);
-        icon(c, Gamepad, 645, 184, 18);
-        c.text(676, 182, "GAME MODE", 18, Red, 278);
-        c.text(645, 226, "LOCAL MODE", 19, White, 300);
-        c.text(645, 262, "NO LICENSE SERVICE", 17, Muted, 300);
-        panel(c, 644, 302, 313, 38);
-        icon(c, Gamepad, 656, 312, 17);
-        c.text(685, 311, "OPEN MODE", 17, Muted, 260);
-        hit(c, "##mode_absent", 644, 302, 313, 38, false, "No mode or licensing service is configured");
         icon(c, Gauge, 295, 389, 19, Cyan);
         c.text(325, 387, "RAM BOOSTER", 18, Cyan, 265);
         char app[40], freeMem[40];
@@ -2378,6 +2372,11 @@ namespace CyberMenu {
             ImGui::SetWindowFontScale(ImClamp(scale * 1.5f, .7f, 1.5f));
             static int page = 1;
             static bool safeModeApplied = false;
+            static bool previousFullHackMode = false;
+            if (fullHackMode != previousFullHackMode) {
+                page = fullHackMode ? 3 : 4;
+                previousFullHackMode = fullHackMode;
+            }
             if (!safeModeApplied) {
                 safeModeApplied = true;
                 if (!fullHackMode && Enable) {
