@@ -63,10 +63,21 @@
 }
 
 - (void)addSubview:(UIView *)view {
-  [super addSubview:view];
-  if (self.textField != view) {
-    [self.clearView addSubview:view];
+  // The renderer is submitted every frame. Do not move it from the secure
+  // content view back and forth on every frame: that interrupts MTKView
+  // presentation and can make the menu disappear while STREAM is enabled.
+  if (view == self.textField || view == self.clearView) {
+    [super addSubview:view];
+    return;
   }
+
+  // The secure text-field content view is the protected visual container.
+  // If the view is already there, leave its hierarchy untouched.
+  if (view.superview == self.clearView) {
+    return;
+  }
+
+  [self.clearView addSubview:view];
 }
 
 
