@@ -43,6 +43,7 @@ float menuIconAlpha = .92f;
 @property(nonatomic, strong) UIButton* licensePasteButton;
 @property(nonatomic, strong) UIButton* licenseActivateButton;
 @property(nonatomic, strong) UIView* licenseInputContainer;
+@property(nonatomic, strong) UIView* licenseBackdrop;
 @property(nonatomic, weak) UIView* licenseInputHostView;
 @property(nonatomic, strong) UITapGestureRecognizer* licenseDismissTap;
 @property(nonatomic, assign) CGPoint dragOrigin;
@@ -211,6 +212,14 @@ icon.accessibilityLabel = @"HMOOD VIP";
     // inside MTKView can lose hit-testing when the renderer changes interaction state.
     if (!self.licenseInputContainer || self.licenseInputHostView != host) {
         [self.licenseInputContainer removeFromSuperview];
+        [self.licenseBackdrop removeFromSuperview];
+
+        UIView *backdrop = [[UIView alloc] initWithFrame:host.bounds];
+        backdrop.backgroundColor = UIColor.blackColor;
+        backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        backdrop.userInteractionEnabled = NO;
+        [host addSubview:backdrop];
+        self.licenseBackdrop = backdrop;
 
         UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
         // Compact dark card behind the native license controls.
@@ -301,8 +310,11 @@ icon.accessibilityLabel = @"HMOOD VIP";
     self.licensePasteButton.frame = CGRectMake(fieldWidth + gap, 0, pasteWidth, rowHeight);
     self.licenseActivateButton.frame = CGRectMake(0, rowHeight + 8.0, totalWidth, 48.0);
     self.licenseInputContainer.hidden = !visible;
+    self.licenseBackdrop.hidden = !visible;
 
     if (visible) {
+        [host bringSubviewToFront:self.licenseBackdrop];
+        [host bringSubviewToFront:self.licenseInputContainer];
         // Tapping anywhere outside the text field/buttons dismisses the keyboard.
         if (!self.licenseDismissTap || self.licenseDismissTap.view != host) {
             [self.licenseDismissTap.view removeGestureRecognizer:self.licenseDismissTap];
