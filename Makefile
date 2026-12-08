@@ -5,7 +5,7 @@ export THEOS_PACKAGE_SCHEME = rootless
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = MeemoApp
+TWEAK_NAME = HMOOD_FUCK_MAX
 
 # Добавляем файлы из HOST/ в список исходников
 $(TWEAK_NAME)_FILES = \
