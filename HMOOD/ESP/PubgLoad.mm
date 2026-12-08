@@ -214,10 +214,10 @@ icon.accessibilityLabel = @"HMOOD VIP";
 
         UIView *container = [[UIView alloc] initWithFrame:CGRectZero];
         // Compact dark card behind the native license controls.
-        container.backgroundColor = [UIColor colorWithWhite:0.025 alpha:0.94];
+        container.backgroundColor = UIColor.blackColor;
         container.layer.cornerRadius = 14.0;
         container.layer.borderWidth = 1.0;
-        container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        container.layer.borderColor = [UIColor colorWithWhite:0.28 alpha:1.0].CGColor;
         container.layer.shadowColor = UIColor.blackColor.CGColor;
         container.layer.shadowOpacity = 0.32;
         container.layer.shadowRadius = 12.0;
@@ -226,12 +226,17 @@ icon.accessibilityLabel = @"HMOOD VIP";
         container.clipsToBounds = NO;
 
         UITextField *field = [[UITextField alloc] initWithFrame:CGRectZero];
-        field.borderStyle = UITextBorderStyleRoundedRect;
+        field.borderStyle = UITextBorderStyleNone;
         field.backgroundColor = UIColor.whiteColor;
+        field.layer.cornerRadius = 8.0;
+        field.layer.borderWidth = 1.0;
+        field.layer.borderColor = [UIColor colorWithWhite:0.82 alpha:1.0].CGColor;
         field.textColor = UIColor.blackColor;
-        field.tintColor = [UIColor colorWithRed:.75 green:.08 blue:.16 alpha:1];
+        field.tintColor = [UIColor colorWithRed:.75 green:.08 blue:.16 alpha:1.0];
         field.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
         field.placeholder = @"Enter WOLF license key";
+        field.keyboardAppearance = UIKeyboardAppearanceLight;
+        field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:field.placeholder attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.45 alpha:1.0]}];
         field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
         field.spellCheckingType = UITextSpellCheckingTypeNo;
@@ -260,7 +265,9 @@ icon.accessibilityLabel = @"HMOOD VIP";
         [paste addTarget:self action:@selector(pasteLicenseKey:) forControlEvents:UIControlEventTouchUpInside];
 
         UIButton *activate = [UIButton buttonWithType:UIButtonTypeSystem];
-        activate.backgroundColor = [UIColor colorWithRed:.35 green:.02 blue:.08 alpha:1.0];
+        activate.backgroundColor = UIColor.blackColor;
+        activate.layer.borderWidth = 1.0;
+        activate.layer.borderColor = [UIColor colorWithWhite:0.30 alpha:1.0].CGColor;
         activate.layer.cornerRadius = 9.0;
         activate.layer.masksToBounds = YES;
         [activate setTitle:@"ACTIVATE LICENSE" forState:UIControlStateNormal];
