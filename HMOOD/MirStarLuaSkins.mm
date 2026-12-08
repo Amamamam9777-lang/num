@@ -8178,9 +8178,62 @@ function ATTC_ZoneMath.GetFutureWhiteCircles(modeOverride)
         end)
     end
 
-    -- Only use coordinates supplied by the game's CircleMgr. Do not synthesize
-    -- future circles from radius ratios or blue/white-circle direction: those
-    -- estimates are not authoritative and can move away from the real safe zone.
+    -- Fallback: use client-visible active circles when CircleMgr does not expose
+    -- future phases. Generated future rings are estimates, not server-confirmed coordinates.
+    if #Results <= 1 then
+        pcall(function()
+            local wx, wy, wr, bx, by, br, curPhase = ATTC_ZoneMath.GetClientActiveCircles()
+            if #Results == 1 then
+                wx = wx or Results[1].X
+                wy = wy or Results[1].Y
+                wr = wr or Results[1].R
+                curPhase = Results[1].Phase or curPhase or 0
+            end
+            if wx and wy and wr and wr > 0 then
+                if #Results == 0 then
+                    Results[#Results + 1] = {
+                        X = wx,
+                        Y = wy,
+                        R = wr,
+                        Phase = curPhase
+                    }
+                end
+
+                -- Build approximate future rings only when no more than one real phase is available:
+                if wr > 1500 then
+                    local ratios = { 0.58, 0.54, 0.50, 0.50, 0.50, 0.50 }
+                    local dirX, dirY = 0.0, 0.0
+                    if bx and by and (bx ~= wx or by ~= wy) then
+                        local dx, dy = (wx - bx), (wy - by)
+                        local dLen = math.sqrt(dx * dx + dy * dy)
+                        if dLen > 1.0 then
+                            dirX, dirY = dx / dLen, dy / dLen
+                        end
+                    end
+                    local prevX, prevY, prevR = wx, wy, wr
+                    for step = 1, #ratios do
+                        local nextPhase = curPhase + step
+                        if nextPhase > 8 then break end
+                        local ratio = ratios[step] or 0.50
+                        local nextR = prevR * ratio
+                        if nextR < 1000 then break end
+                        -- Estimate center movement along the blue-to-white direction.
+                        local maxShift = (prevR - nextR) * 0.35
+                        local nextX = prevX + dirX * maxShift
+                        local nextY = prevY + dirY * maxShift
+                        Results[#Results + 1] = {
+                            X = nextX,
+                            Y = nextY,
+                            R = nextR,
+                            Phase = nextPhase
+                        }
+                        prevX, prevY, prevR = nextX, nextY, nextR
+                    end
+                end
+            end
+        end)
+    end
+
 
     local mode = tonumber(modeOverride or (_G.AttcModConfig and _G.AttcModConfig.ZonePredictiveMode) or 1) or 1
     if mode == 2 and #Results > 0 then
@@ -8243,7 +8296,8 @@ end
 
 if _G.AttcModConfig.ZonePredictiveMapRings == nil then _G.AttcModConfig.ZonePredictiveMapRings = true end
 if _G.AttcModConfig.ZonePredictiveHudRadar == nil then _G.AttcModConfig.ZonePredictiveHudRadar = true end
-if _G.AttcModConfig.ZonePredictiveRedPin3D == nil then _G.AttcModConfig.ZonePredictiveRedPin3D = true end
+-- User requested no red on-screen pin/label; keep safe-zone rings and map prediction enabled.
+_G.AttcModConfig.ZonePredictiveRedPin3D = false
 if _G.AttcModConfig.ZonePredictiveGuideLine == nil then _G.AttcModConfig.ZonePredictiveGuideLine = true end
 if _G.AttcModConfig.ZonePredictiveNativeIcon == nil then _G.AttcModConfig.ZonePredictiveNativeIcon = false end
 -- Harita Açılınca Çıkan İnteraktif Rakip Radarı (Aç/Kapa Tuşu + Tüm Harita Rakip Gösterimi):
