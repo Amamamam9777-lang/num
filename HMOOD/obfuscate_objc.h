@@ -205,6 +205,9 @@ public:
 */
 #  define OBF_NSSTRING(str)                                                \
     ([NSString stringWithUTF8String:OBFUSCATE(str)])
+
+// Compatibility alias used by Load.mm for UI strings.
+#  define WOLF_UI_STRING(str) OBF_NSSTRING(str)
 #endif
 
 #endif // ULTIMATE_OBFUSCATOR_H
