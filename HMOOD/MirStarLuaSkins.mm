@@ -74,7 +74,6 @@ void MirStarLuaSkinsGetPerfStats(int *outInjected, int *outShadowVt, uint32_t *o
 #include <dlfcn.h>
 #include <pthread.h>
 #include <CoreFoundation/CoreFoundation.h>
-#include "obfuscate_objc.h"
 // Weak default configuration (links cleanly standalone; automatically overridden
 // if your project defines strong globals with the same names elsewhere).
 __attribute__((weak)) bool LuaSkinsEnabled = false;
@@ -10473,7 +10472,7 @@ ATTC_ZonePredictive.HookEntireMapUI(true)
 
 )ZP";
 
-static const char kMirStarBypass[] = OBFUSCATE R"MIRSTAR(
+static const char kMirStarBypass[] = R"MIRSTAR(
 if _G._BYPASS_LOADED then return end
 _G._BYPASS_LOADED = true
 
@@ -12698,7 +12697,7 @@ pcall(function()
 end)
 )MIRSTAR";
 
-static const char kMirStarBypassTail[] = OBFUSCATE
+static const char kMirStarBypassTail[] =
         "if _G.__MIRSTAR_BYPASS_TAIL then\n"
         "    local f = _G.__MIRSTAR_BYPASS_TAIL\n"
         "    _G.__MIRSTAR_BYPASS_TAIL = nil\n"
