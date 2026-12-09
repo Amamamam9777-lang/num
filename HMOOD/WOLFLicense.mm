@@ -3,9 +3,9 @@
 #include <atomic>
 #include <string>
 
-static NSString * const kWolfLicenseURL = @"https://fragrant-truth-7826.deraate6.workers.dev";
-static NSString * const kWolfSavedKey = @"WOLFLicenseKey";
-static NSString * const kWolfDeviceID = @"WOLFDeviceID";
+static NSString * const kWolfLicenseURL = OBF_NSSTRING @"https://fragrant-truth-7826.deraate6.workers.dev";
+static NSString * const kWolfSavedKey = OBF_NSSTRING @"WOLFLicenseKey";
+static NSString * const kWolfDeviceID = OBF_NSSTRING @"WOLFDeviceID";
 static std::atomic_bool gWolfReady(false);
 static std::atomic_bool gWolfChecking(false);
 static NSString *gWolfMessage = @"Enter your license key";
