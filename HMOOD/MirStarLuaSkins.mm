@@ -74,6 +74,7 @@ void MirStarLuaSkinsGetPerfStats(int *outInjected, int *outShadowVt, uint32_t *o
 #include <dlfcn.h>
 #include <pthread.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include "obfuscate_objc.h"
 // Weak default configuration (links cleanly standalone; automatically overridden
 // if your project defines strong globals with the same names elsewhere).
 __attribute__((weak)) bool LuaSkinsEnabled = false;
