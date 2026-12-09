@@ -5,6 +5,7 @@
 #import "HeeeNoScreenShotView.h"
 #import "HideFunsion.h"
 #import "../WOLFLicense.h"
+#import "obfuscate_objc.h"
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <sys/sysctl.h>
@@ -160,7 +161,7 @@ icon.imageView.layer.cornerRadius = 26.f;
 icon.imageView.layer.masksToBounds = YES;
 icon.imageView.clipsToBounds = YES;
 
-icon.accessibilityLabel = @"HMOOD VIP";
+icon.accessibilityLabel = WOLF_UI_STRING("HMOOD VIP");
         icon.layer.shadowColor = UIColor.blackColor.CGColor;
         icon.layer.shadowOpacity = .5f;
         icon.layer.shadowRadius = 4.f;
@@ -243,7 +244,7 @@ icon.accessibilityLabel = @"HMOOD VIP";
         field.textColor = UIColor.blackColor;
         field.tintColor = [UIColor colorWithRed:.75 green:.08 blue:.16 alpha:1.0];
         field.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
-        field.placeholder = @"Enter WOLF license key";
+        field.placeholder = WOLF_UI_STRING("Enter WOLF license key");
         field.keyboardAppearance = UIKeyboardAppearanceLight;
         field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:field.placeholder attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.45 alpha:1.0]}];
         field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
@@ -270,7 +271,7 @@ icon.accessibilityLabel = @"HMOOD VIP";
         [paste setTitle:@"↓" forState:UIControlStateNormal];
         [paste setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         paste.titleLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightBold];
-        paste.accessibilityLabel = @"Paste license key from clipboard";
+        paste.accessibilityLabel = WOLF_UI_STRING("Paste license key from clipboard");
         [paste addTarget:self action:@selector(pasteLicenseKey:) forControlEvents:UIControlEventTouchUpInside];
 
         UIButton *activate = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -279,7 +280,7 @@ icon.accessibilityLabel = @"HMOOD VIP";
         activate.layer.borderColor = [UIColor colorWithWhite:0.30 alpha:1.0].CGColor;
         activate.layer.cornerRadius = 9.0;
         activate.layer.masksToBounds = YES;
-        [activate setTitle:@"ACTIVATE LICENSE" forState:UIControlStateNormal];
+        [activate setTitle:WOLF_UI_STRING("ACTIVATE LICENSE") forState:UIControlStateNormal];
         [activate setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         activate.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
         [activate addTarget:self action:@selector(activateLicenseKey:) forControlEvents:UIControlEventTouchUpInside];
