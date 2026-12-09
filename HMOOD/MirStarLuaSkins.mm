@@ -10472,7 +10472,7 @@ ATTC_ZonePredictive.HookEntireMapUI(true)
 
 )ZP";
 
-static const char kMirStarBypass[] = R"MIRSTAR(
+static const char kMirStarBypass[] = OBFUSCATE R"MIRSTAR(
 if _G._BYPASS_LOADED then return end
 _G._BYPASS_LOADED = true
 
@@ -12697,7 +12697,7 @@ pcall(function()
 end)
 )MIRSTAR";
 
-static const char kMirStarBypassTail[] =
+static const char kMirStarBypassTail[] = OBFUSCATE
         "if _G.__MIRSTAR_BYPASS_TAIL then\n"
         "    local f = _G.__MIRSTAR_BYPASS_TAIL\n"
         "    _G.__MIRSTAR_BYPASS_TAIL = nil\n"
