@@ -814,51 +814,58 @@ static void DrawPlayerCornerBox(ImDrawList* draw, ImVec2 head, ImVec2 feet) {
 
 // HMOOD__TG@i_8_f
 void DrawSkeletonAdvanced(ASTExtraPlayerCharacter* player, bool isBot, bool isVisible) {
+    (void)isVisible; // Visibility is evaluated separately for every bone segment below.
+    (void)isBot;     // Skeleton uses the same green/red visibility colors for players and bots.
     if (!player || !player->RootComponent || !player->Mesh || !g_PlayerController) return;
+
     static const char* bones[] = {
         "Head", "neck_01", "spine_03", "spine_01", "pelvis",
         "upperarm_r", "lowerarm_r", "hand_r", "upperarm_l", "lowerarm_l", "hand_l",
         "thigh_r", "calf_r", "foot_r", "thigh_l", "calf_l", "foot_l"
     };
     static const int links[][2] = {
-        {1,2}, {2,3}, {3,4}, {2,5}, {5,6}, {6,7}, {2,8}, {8,9}, {9,10},
-        {4,11}, {11,12}, {12,13}, {4,14}, {14,15}, {15,16}
+        {0,1}, {1,2}, {2,3}, {3,4}, {2,5}, {5,6}, {6,7},
+        {2,8}, {8,9}, {9,10}, {4,11}, {11,12}, {12,13},
+        {4,14}, {14,15}, {15,16}
     };
+
     ImVec2 points[17];
+    FVector world[17];
     bool valid[17] = {};
     for (int i = 0; i < 17; ++i) {
-        const FVector bone = player->GetBonePos(bones[i], {});
-        if (!(bone.X || bone.Y || bone.Z)) continue;
+        world[i] = player->GetBonePos(bones[i], {});
+        if (!(world[i].X || world[i].Y || world[i].Z)) continue;
         FVector2D screen;
-        if (!WorldToScreenBone(bone, &screen)) continue;
+        if (!WorldToScreenBone(world[i], &screen)) continue;
         points[i] = ImVec2(screen.X * espProjectionScale.x, screen.Y * espProjectionScale.y);
         valid[i] = std::isfinite(points[i].x) && std::isfinite(points[i].y);
     }
-    const Color255& tone = isBot ? (isVisible ? botVisibleColor : botInvisibleColor)
-                                : (isVisible ? realVisibleColor : realInvisibleColor);
-    const ImU32 color = IM_COL32(tone.r, tone.g, tone.b, tone.a);
+
     const float scale = ImClamp(ImGui::GetIO().DisplaySize.y / 592.f, .55f, 1.4f);
     const float thickness = fmaxf(.8f, 1.05f * scale);
     ImDrawList* draw = ImGui::GetBackgroundDrawList();
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    auto segment = [&](ImVec2 a, ImVec2 b) {
-        const float dx = a.x - b.x, dy = a.y - b.y;
-        if (dx * dx + dy * dy > display.y * display.y * .36f) return;
-        draw->AddLine(a, b, color, thickness);
-    };
-    for (const auto& link : links)
-        if (valid[link[0]] && valid[link[1]]) segment(points[link[0]], points[link[1]]);
-    if (valid[0] && valid[1]) {
-        const float dx = points[0].x - points[1].x, dy = points[0].y - points[1].y;
-        const float length = sqrtf(dx * dx + dy * dy);
-        const float radius = ImClamp(length * .48f, 1.8f * scale, 4.8f * scale);
-        if (length > .01f)
-            segment(points[1], ImVec2(points[0].x - dx * radius / length, points[0].y - dy * radius / length));
-        draw->AddCircle(points[0], radius, color, 20, thickness);
+
+    for (const auto& link : links) {
+        const int a = link[0], b = link[1];
+        if (!valid[a] || !valid[b]) continue;
+        const float dx = points[a].x - points[b].x;
+        const float dy = points[a].y - points[b].y;
+        if (dx * dx + dy * dy > display.y * display.y * .36f) continue;
+
+        // Test the segment midpoint, not just the actor as a whole. This lets
+        // exposed body parts turn green while parts behind cover remain red.
+        const FVector midpoint = FVector{
+            (world[a].X + world[b].X) * 0.5f,
+            (world[a].Y + world[b].Y) * 0.5f,
+            (world[a].Z + world[b].Z) * 0.5f
+        };
+        const bool segmentVisible = g_PlayerController->LineOfSightTo(player, midpoint, true);
+        const ImU32 color = segmentVisible
+            ? IM_COL32(0, 255, 0, 255)
+            : IM_COL32(255, 0, 0, 255);
+        draw->AddLine(points[a], points[b], color, thickness);
     }
-    const int joints[] = {1, 2, 4, 6, 9, 12, 15};
-    for (int joint : joints)
-        if (valid[joint]) draw->AddCircleFilled(points[joint], .9f * scale, color, 10);
 }
 
 static ImVec2 HudLineOrigin() {
