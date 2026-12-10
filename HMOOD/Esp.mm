@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
+#include <cstdint>
+#include <unordered_map>
 
 using namespace SDK;
 
@@ -69,7 +71,7 @@ struct Color255 {
 Color255 realVisibleColor   = {0, 255, 0, 255};  
 Color255 realInvisibleColor = {255, 0, 0, 255}; 
 Color255 botVisibleColor    = {0, 255, 0, 255}; 
-Color255 botInvisibleColor  = {255, 255, 255, 255}; 
+Color255 botInvisibleColor  = {255, 45, 45, 255};  
 
 static ImVec4 visibleColor   = ImVec4(0.f, 1.f, 0.f, 1.f); 
         static ImVec4 unvisibleColor = ImVec4(1.f, 0.f, 0.f, 1.f); 
@@ -812,59 +814,268 @@ static void DrawPlayerCornerBox(ImDrawList* draw, ImVec2 head, ImVec2 feet) {
     }
 }
 
+// ---------------------------------------------------------------------------
+//  VISIBLE CHECK ДЛЯ СКЕЛЕТА
+//  Каждая кость проверяется отдельно: видна камере - зелёная, за укрытием -
+//  красная. Если из-за угла торчит только рука / голова / плечо, зелёными
+//  горят именно эти кости, остальные остаются красными.
+//  Трассировки идут с кэшем на цель и бюджетом на кадр, чтобы не ронять фпс.
+// ---------------------------------------------------------------------------
+
+bool  boneVisibleCheck = true;    // проверка видимости костей (главный тумблер)
+bool  boneOnlyVisible  = false;   // рисовать только видимые части скелета
+bool  boneDimHidden    = true;    // скрытые кости рисовать приглушённо
+bool  boneGlow         = true;    // подсветка видимых сегментов
+
+static const float boneVisRefresh = 0.085f;  // базовый интервал пересчёта цели, сек
+static const float boneVisHold    = 0.10f;   // сколько держать зелёный после потери видимости
+static const int   boneVisBudget  = 280;     // максимум трассировок на кадр
+
+namespace SkeletonVis {
+
+constexpr int kCount = 17;
+
+const char* const kBoneNames[kCount] = {
+    "Head", "neck_01", "spine_03", "spine_01", "pelvis",
+    "upperarm_r", "lowerarm_r", "hand_r",
+    "upperarm_l", "lowerarm_l", "hand_l",
+    "thigh_r", "calf_r", "foot_r",
+    "thigh_l", "calf_l", "foot_l"
+};
+
+const int kLinks[][2] = {
+    {1,2}, {2,3}, {3,4},
+    {1,5}, {5,6}, {6,7},
+    {1,8}, {8,9}, {9,10},
+    {4,11}, {11,12}, {12,13},
+    {4,14}, {14,15}, {15,16}
+};
+constexpr int kLinkCount = 15;
+
+// «толщина» кости в сантиметрах - нужна для дополнительных точек, чтобы
+// поймать руку или ногу, торчащую из-за укрытия
+const float kRadius[kCount] = {
+    7.f, 5.f, 6.f, 6.f, 8.f,
+    4.f, 3.5f, 3.f,
+    4.f, 3.5f, 3.f,
+    6.f, 5.f, 3.f,
+    6.f, 5.f, 3.f
+};
+
+struct Entry {
+    bool   bone[kCount] = {};
+    double stamp[kCount] = {};
+    int    visibleCount = 0;
+    bool   anyVisible = false;
+    bool   primed = false;
+    double lastUpdate = 0.0;
+    double lastSeen = 0.0;
+};
+
+static std::unordered_map<ASTExtraPlayerCharacter*, Entry> gCache;
+static double gNow = 0.0;
+static double gRefresh = 0.085;
+static double gLastPrune = 0.0;
+static int    gBudget = 0;
+
+static inline FVector CrossVec(const FVector& a, const FVector& b) {
+    return FVector{a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X};
+}
+
+static inline bool TraceTo(ASTExtraPlayerCharacter* p, const FVector& point) {
+    if (!g_PlayerController || gBudget <= 0) return false;
+    --gBudget;
+    return g_PlayerController->LineOfSightTo(p, point, true);
+}
+
+void BeginFrame(double now, int budget) {
+    gNow = now;
+    gBudget = budget;
+    // чем больше целей в кадре, тем реже пересчитываем каждую - держим фпс
+    gRefresh = (double)boneVisRefresh + 0.004 * (double)gCache.size();
+    if (gRefresh > 0.20) gRefresh = 0.20;
+    if (now - gLastPrune > 2.0) {
+        gLastPrune = now;
+        for (auto it = gCache.begin(); it != gCache.end();) {
+            if (now - it->second.lastSeen > 2.5)
+                it = gCache.erase(it);
+            else
+                ++it;
+        }
+    }
+}
+
+static void Update(ASTExtraPlayerCharacter* p, const FVector& eye, Entry& e) {
+    bool vis[kCount];
+    for (int i = 0; i < kCount; ++i) {
+        const FVector b = p->GetBonePos(kBoneNames[i], FVector());
+        vis[i] = (b.X || b.Y || b.Z) ? TraceTo(p, b) : false;
+        if (vis[i]) e.stamp[i] = gNow;
+    }
+
+    // граничные кости (сосед виден, а сама нет) добиваем двумя точками вбок
+    // от оси взгляда - именно так ловится рука или плечо, торчащие из укрытия
+    for (int i = 0; i < kCount && gBudget > 24; ++i) {
+        if (vis[i]) continue;
+        bool edge = false;
+        for (int l = 0; l < kLinkCount; ++l) {
+            const int a = kLinks[l][0], b = kLinks[l][1];
+            if ((a == i && vis[b]) || (b == i && vis[a])) { edge = true; break; }
+        }
+        if (!edge) continue;
+
+        const FVector bone = p->GetBonePos(kBoneNames[i], FVector());
+        if (!(bone.X || bone.Y || bone.Z)) continue;
+
+        const FVector dir = bone - eye;
+        if (!(dir.X || dir.Y || dir.Z)) continue;
+
+        FVector side = CrossVec(dir, FVector{0.f, 0.f, 1.f});
+        const float len = sqrtf(side.X * side.X + side.Y * side.Y + side.Z * side.Z);
+        if (len < .01f) continue;
+
+        const float r = kRadius[i];
+        side = FVector{side.X / len * r, side.Y / len * r, side.Z / len * r};
+        if (TraceTo(p, FVector{bone.X + side.X, bone.Y + side.Y, bone.Z + side.Z}) ||
+            TraceTo(p, FVector{bone.X - side.X, bone.Y - side.Y, bone.Z - side.Z})) {
+            vis[i] = true;
+            e.stamp[i] = gNow;
+        }
+    }
+
+    int count = 0;
+    for (int i = 0; i < kCount; ++i) {
+        const bool on = vis[i] || (gNow - e.stamp[i] < (double)boneVisHold);
+        e.bone[i] = on;
+        if (on) ++count;
+    }
+    e.visibleCount = count;
+    e.anyVisible = count > 0;
+}
+
+// Возвращает состояние костей цели (всегда валидный указатель, кэш внутри)
+const Entry* Evaluate(ASTExtraPlayerCharacter* p, const FVector& eye) {
+    if (!p) return nullptr;
+
+    Entry& e = gCache[p];
+    e.lastSeen = gNow;
+
+    if (!boneVisibleCheck) {
+        for (int i = 0; i < kCount; ++i) e.bone[i] = true;
+        e.visibleCount = kCount;
+        e.anyVisible = true;
+        e.primed = true;
+        return &e;
+    }
+
+    if (!e.primed && gBudget >= kCount) {
+        e.lastUpdate = gNow;
+        e.primed = true;
+        Update(p, eye, e);
+        return &e;
+    }
+
+    if (e.primed && gNow - e.lastUpdate >= gRefresh && gBudget >= kCount) {
+        e.lastUpdate = gNow;
+        Update(p, eye, e);
+        return &e;
+    }
+
+    if (!e.primed) {   // ещё не считали и бюджета нет - показываем как видимого
+        for (int i = 0; i < kCount; ++i) e.bone[i] = true;
+        e.visibleCount = kCount;
+        e.anyVisible = true;
+    }
+    return &e;
+}
+
+}  // namespace SkeletonVis
+
 // HMOOD__TG@i_8_f
-void DrawSkeletonAdvanced(ASTExtraPlayerCharacter* player, bool isBot, bool isVisible) {
-    (void)isVisible; // Visibility is evaluated separately for every bone segment below.
-    (void)isBot;     // Skeleton uses the same green/red visibility colors for players and bots.
+void DrawSkeletonAdvanced(ASTExtraPlayerCharacter* player, bool isBot, const SkeletonVis::Entry* vis) {
     if (!player || !player->RootComponent || !player->Mesh || !g_PlayerController) return;
 
-    static const char* bones[] = {
-        "Head", "neck_01", "spine_03", "spine_01", "pelvis",
-        "upperarm_r", "lowerarm_r", "hand_r", "upperarm_l", "lowerarm_l", "hand_l",
-        "thigh_r", "calf_r", "foot_r", "thigh_l", "calf_l", "foot_l"
-    };
-    static const int links[][2] = {
-        {0,1}, {1,2}, {2,3}, {3,4}, {2,5}, {5,6}, {6,7},
-        {2,8}, {8,9}, {9,10}, {4,11}, {11,12}, {12,13},
-        {4,14}, {14,15}, {15,16}
-    };
-
-    ImVec2 points[17];
-    FVector world[17];
-    bool valid[17] = {};
-    for (int i = 0; i < 17; ++i) {
-        world[i] = player->GetBonePos(bones[i], {});
-        if (!(world[i].X || world[i].Y || world[i].Z)) continue;
+    ImVec2 points[SkeletonVis::kCount];
+    bool valid[SkeletonVis::kCount] = {};
+    for (int i = 0; i < SkeletonVis::kCount; ++i) {
+        const FVector bone = player->GetBonePos(SkeletonVis::kBoneNames[i], {});
+        if (!(bone.X || bone.Y || bone.Z)) continue;
         FVector2D screen;
-        if (!WorldToScreenBone(world[i], &screen)) continue;
+        if (!WorldToScreenBone(bone, &screen)) continue;
         points[i] = ImVec2(screen.X * espProjectionScale.x, screen.Y * espProjectionScale.y);
         valid[i] = std::isfinite(points[i].x) && std::isfinite(points[i].y);
     }
 
+    const Color255& onC  = isBot ? botVisibleColor  : realVisibleColor;
+    const Color255& offC = isBot ? botInvisibleColor : realInvisibleColor;
+
+    auto isOn = [&](int i) { return !vis || vis->bone[i]; };
+    auto colorAt = [&](int i) -> ImU32 {
+        if (isOn(i)) return IM_COL32(onC.r, onC.g, onC.b, 255);
+        return IM_COL32(offC.r, offC.g, offC.b, boneDimHidden ? 135 : 255);
+    };
+
     const float scale = ImClamp(ImGui::GetIO().DisplaySize.y / 592.f, .55f, 1.4f);
-    const float thickness = fmaxf(.8f, 1.05f * scale);
+    const float thin = fmaxf(.8f, 1.05f * scale);
+    const float thick = fmaxf(1.1f, 1.55f * scale);
     ImDrawList* draw = ImGui::GetBackgroundDrawList();
     const ImVec2 display = ImGui::GetIO().DisplaySize;
 
-    for (const auto& link : links) {
-        const int a = link[0], b = link[1];
-        if (!valid[a] || !valid[b]) continue;
-        const float dx = points[a].x - points[b].x;
-        const float dy = points[a].y - points[b].y;
-        if (dx * dx + dy * dy > display.y * display.y * .36f) continue;
+    auto segment = [&](ImVec2 a, ImVec2 b, ImU32 color, float th) {
+        const float dx = a.x - b.x, dy = a.y - b.y;
+        if (dx * dx + dy * dy > display.y * display.y * .36f) return;
+        draw->AddLine(a, b, color, th);
+    };
 
-        // Test the segment midpoint, not just the actor as a whole. This lets
-        // exposed body parts turn green while parts behind cover remain red.
-        const FVector midpoint = FVector{
-            (world[a].X + world[b].X) * 0.5f,
-            (world[a].Y + world[b].Y) * 0.5f,
-            (world[a].Z + world[b].Z) * 0.5f
-        };
-        const bool segmentVisible = g_PlayerController->LineOfSightTo(player, midpoint, true);
-        const ImU32 color = segmentVisible
-            ? IM_COL32(0, 255, 0, 255)
-            : IM_COL32(255, 0, 0, 255);
-        draw->AddLine(points[a], points[b], color, thickness);
+    for (int l = 0; l < SkeletonVis::kLinkCount; ++l) {
+        const int ia = SkeletonVis::kLinks[l][0], ib = SkeletonVis::kLinks[l][1];
+        if (!valid[ia] || !valid[ib]) continue;
+
+        const bool va = isOn(ia), vb = isOn(ib);
+        if (boneOnlyVisible && !va && !vb) continue;
+
+        if (va && vb) {
+            if (boneGlow)
+                segment(points[ia], points[ib], IM_COL32(onC.r, onC.g, onC.b, 45), thin * 3.2f);
+            segment(points[ia], points[ib], colorAt(ia), thick);
+        } else if (!va && !vb) {
+            segment(points[ia], points[ib], colorAt(ia), thin * .9f);
+        } else {
+            // один конец виден, второй за укрытием - половиним сегмент
+            const int iv = va ? ia : ib, ih = va ? ib : ia;
+            const ImVec2 pv = va ? points[ia] : points[ib];
+            const ImVec2 ph = va ? points[ib] : points[ia];
+            const ImVec2 mid((pv.x + ph.x) * .5f, (pv.y + ph.y) * .5f);
+            if (boneGlow)
+                segment(pv, mid, IM_COL32(onC.r, onC.g, onC.b, 40), thin * 3.0f);
+            segment(pv, mid, colorAt(iv), thick);
+            segment(mid, ph, colorAt(ih), thin * .9f);
+        }
+    }
+
+    if (valid[0] && valid[1]) {
+        const bool headOn = isOn(0);
+        const ImU32 headColor = colorAt(0);
+        const float dx = points[0].x - points[1].x, dy = points[0].y - points[1].y;
+        const float length = sqrtf(dx * dx + dy * dy);
+        const float radius = ImClamp(length * .48f, 1.8f * scale, 4.8f * scale);
+        if (length > .01f)
+            segment(points[1], ImVec2(points[0].x - dx * radius / length,
+                                      points[0].y - dy * radius / length),
+                    headColor, thin * .9f);
+        if (!boneOnlyVisible || headOn) {
+            if (boneGlow && headOn)
+                draw->AddCircle(points[0], radius, IM_COL32(onC.r, onC.g, onC.b, 45), 24, thin * 3.f);
+            draw->AddCircle(points[0], radius, headColor, 24, headOn ? thick : thin * .9f);
+        }
+    }
+
+    const int joints[] = {1, 2, 4, 6, 7, 9, 10, 12, 13, 15, 16};
+    for (int joint : joints) {
+        if (!valid[joint]) continue;
+        const bool on = isOn(joint);
+        if (boneOnlyVisible && !on) continue;
+        draw->AddCircleFilled(points[joint], (on ? 1.1f : .75f) * scale, colorAt(joint), 10);
     }
 }
 
@@ -1134,6 +1345,7 @@ void Drawesp() {
     static ASTExtraPlayerCharacter* cachedLocalPlayer = nullptr;
     static int cachedLocalTeam = -1;
     const float now = ImGui::GetTime();
+    SkeletonVis::BeginFrame((double)now, boneVisBudget);
     std::vector<ASTExtraPlayerCharacter*> tmp;
 
     // Rebuild the actor snapshot frequently so removed/dead actors do not remain
@@ -1162,6 +1374,9 @@ void Drawesp() {
     UGameplayStatics *gGameplayStatics = (UGameplayStatics *) UGameplayStatics::StaticClass();
 
     FVector lpPos = lp->RootComponent->K2_GetComponentLocation();
+    FVector eyePoint = GetBoneLocationByName(lp, "Head");
+    if (!(eyePoint.X || eyePoint.Y || eyePoint.Z))
+        eyePoint = FVector{lpPos.X, lpPos.Y, lpPos.Z + 60.f};
     ImVec2 screenCenter(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f);
     int totalEnemies1 = 0;
     int totalBots1 = 0;
@@ -1222,13 +1437,8 @@ void Drawesp() {
         if (asize < 0.3f) asize = 0.3f;
 
  
-isVisible = false;
-const char* checkBones[] = {"Head", "neck_01", "pelvis", "spine_03"};
-for (const char* bone : checkBones) {
-    FVector bonePos = p->GetBonePos(bone, {});
-    if (bonePos.X == 0 && bonePos.Y == 0 && bonePos.Z == 0) continue;
-    if (g_PlayerController->LineOfSightTo(p, bonePos, true)) { isVisible = true; break; }
-}
+const SkeletonVis::Entry* boneVis = SkeletonVis::Evaluate(p, eyePoint);
+isVisible = boneVis && boneVis->anyVisible;
 
 if (IsStyle == 0)
 {
@@ -1281,7 +1491,7 @@ if (IsStyle == 0)
             d->AddLine(HudLineOrigin(), ImVec2(hs.X, hs.Y), lineColorU32, lineThickness);
         }
 
-        if (imgui::Bone) DrawSkeletonAdvanced(p, isBot, isVisible);
+        if (imgui::Bone) DrawSkeletonAdvanced(p, isBot, boneVis);
     }  
     skipBasicESP:;
 }
@@ -1306,7 +1516,7 @@ ImColor espColor; if (p->bIsAI || p->bEnsure) { if (isVisible) espColor = ImColo
         float nameBoxBottom = nameBoxTop + barHeight;
 
 
-if (imgui::Line && hs.X > 0.f && hs.Y > 0.f && hs.Y < ImGui::GetIO().DisplaySize.y) { ImVec2 screenCenter = HudLineOrigin(); bool isVisible = g_PlayerController->LineOfSightTo( g_PlayerController->PlayerCameraManager, p->GetBonePos("Head", {}), true ); ImU32 lineColorU32 = ImGui::GetColorU32(isVisible ? visibleColor : unvisibleColor); d->AddLine( screenCenter, ImVec2(hs.X, hs.Y), lineColorU32, lineThickness ); }
+if (imgui::Line && hs.X > 0.f && hs.Y > 0.f && hs.Y < ImGui::GetIO().DisplaySize.y) { ImVec2 screenCenter = HudLineOrigin(); bool headVisible = boneVis ? boneVis->bone[0] : false; ImU32 lineColorU32 = ImGui::GetColorU32(headVisible ? visibleColor : unvisibleColor); d->AddLine( screenCenter, ImVec2(hs.X, hs.Y), lineColorU32, lineThickness ); }
 
 ImVec2 hexCenter{};
 if (imgui::Health)  { hexCenter = DrawHealthVnHax(p, d); }
@@ -1316,7 +1526,7 @@ if (imgui::Weapon)    DrawWeaponName(p, d, textBorder);
 
 
 
-        if (imgui::Bone) DrawSkeletonAdvanced(p, isBot, isVisible);
+        if (imgui::Bone) DrawSkeletonAdvanced(p, isBot, boneVis);
 }  
     }  
 

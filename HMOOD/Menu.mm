@@ -52,6 +52,7 @@ using namespace SDK;
 extern std::string SDKvaT(const std::string& __in);
 extern bool hideNameKillMsg;
 extern bool textBorder;
+extern bool boneVisibleCheck, boneOnlyVisible, boneDimHidden, boneGlow;
 extern bool hideHacker;
 extern bool Enable;
 extern bool 自动开火;
@@ -1975,6 +1976,10 @@ namespace CyberMenu {
             if (MenuLocale::sliderFloat("Stroke width", &strokeIntensity, .5f, 5.f, "%.1f"))
                 configManager::putFloat(config, "ESP", "STROKE_WIDTH", strokeIntensity);
             featureCheckbox("Text border", &textBorder, NameCard);
+            featureCheckbox("Bone visible check", &boneVisibleCheck, Bone);
+            featureCheckbox("Only visible bones", &boneOnlyVisible, Bone);
+            featureCheckbox("Dim hidden bones", &boneDimHidden, Bone);
+            featureCheckbox("Bone glow", &boneGlow, Bone);
             if (featureCheckbox("Hide name", &hideNameKillMsg, NameCard))
                 configManager::putBoolean(config, "ESP", "HIDE_NAME_KILL", hideNameKillMsg);
             ImVec4 distance = ImGui::ColorConvertU32ToFloat4(COLOR_Distance);
