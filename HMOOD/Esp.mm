@@ -924,10 +924,12 @@ static void Update(ASTExtraPlayerCharacter* p, const FVector& eye, Entry& e) {
         }
         if (!edge) continue;
 
-        const FVector bone = p->GetBonePos(kBoneNames[i], FVector());
+        FVector bone = p->GetBonePos(kBoneNames[i], FVector());
         if (!(bone.X || bone.Y || bone.Z)) continue;
 
-        const FVector dir = bone - eye;
+        // operator- в SDK не const, поэтому копируем eye в неконстантную переменную
+        FVector eyeCopy = eye;
+        FVector dir = bone - eyeCopy;
         if (!(dir.X || dir.Y || dir.Z)) continue;
 
         FVector side = CrossVec(dir, FVector{0.f, 0.f, 1.f});
