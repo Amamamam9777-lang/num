@@ -429,7 +429,7 @@ long obbbbl() {
       return getRealOffset(0x10A566580);  
   }
   if([BundID containsString:@"rekoo"]){
-      return getRealOffset(0x10A545580);  
+      return getRealOffset(0x10AF7CE68);  
   }
   if([BundID containsString:@"vn.vng.pubgmobile"]){  
       return getRealOffset(0x10AAAC2E8);
@@ -494,7 +494,7 @@ TNameEntryArray *GetGNames() {
           return ((TNameEntryArray *(*)()) ((unsigned long)Get_module_base()+0x104D9FA14))();  
       }
       if([BundID containsString:@"rekoo"]){
-          return ((TNameEntryArray *(*)()) ((unsigned long)Get_module_base()+0x104D78AE0))();  
+          return ((TNameEntryArray *(*)()) ((unsigned long)Get_module_base()+0x10553879C))();  
       }
       if([BundID containsString:@"vn"]){
           return ((TNameEntryArray *(*)()) ((unsigned long)Get_module_base()+0x105231F04))();  
