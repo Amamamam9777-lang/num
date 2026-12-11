@@ -1161,8 +1161,7 @@ namespace CyberMenu {
     };
 
     // Small repeated wolf tiles are intentionally hidden. The main centered
-    // menu logo (frame()) and the floating menu opener (DrawMenuHudBadge())
-    // are drawn independently and remain visible.
+    // menu logo (frame()) is drawn separately and stays visible.
     static void icon(const Canvas& c, int kind, float x, float y, float size, ImU32 color = Red) {
         (void)c;
         (void)kind;
@@ -1479,118 +1478,33 @@ namespace CyberMenu {
         return api;
     }
 
-    // Кнопка запуска bypass в шапке меню. Нужна потому, что вкладка Memory
-    // (где кнопка лежала раньше) в SAFE MODE вообще не показывается — меню
-    // стартует с fullHackMode = false, и до неё нельзя было добраться.
-    static void bypassHeader(const Canvas& c) {
+    // ---- Автозапуск bypass ----------------------------------------------
+    // Ручной кнопки и тумблера ANTI-CHEAT PATCH в меню больше нет: патчи
+    // идут всегда вместе со SKIN HACK, ровно как просил. Как только SkinHack
+    // включён - флаг поднимается сам (и сохраняется), дальше ждём игровой мир:
+    // в лобби / на загрузке run() просто ничего не делает, поэтому повторяем
+    // попытку раз в 4 секунды и успокаиваемся, когда state() == 1.
+    // На экран ничего не рисует.
+    static void autoBypassTick() {
+        static double nextTry = 0.0;
+        static bool done = false;
+        if (!SkinHackEnabled) {
+            done = false;
+            nextTry = 0.0;
+            return;
+        }
+        if (!SHCfg.AntiCheat) {
+            SHCfg.AntiCheat = true;
+            SkinHackSaveSettings();
+        }
+        if (done) return;
+        const double now = ImGui::GetTime();
+        if (now < nextTry) return;
         BypassApi &api = bypassApi();
-        const int state = api.state ? api.state() : 0;
-        int applied = 0, failed = 0, modules = 0, tables = 0, runs = 0;
-        const char* err = nullptr;
-        const bool have = api.stats ? api.stats(&applied, &failed, &modules,
-                                               &tables, &runs, &err) : false;
-        static char label[96];
-        static char tip[384];
-        ImU32 accent = IM_COL32(120, 124, 132, 255);
-        if (state == 1) {
-            if (have && applied > 0)
-                snprintf(label, sizeof(label), "BYPASS ON - %d PATCHES", applied);
-            else
-                snprintf(label, sizeof(label), "BYPASS: APPLIED");
-            accent = (have && failed > 0) ? IM_COL32(255, 200, 70, 255) : IM_COL32(70, 220, 120, 255);
-        } else if (state == 2) {
-            snprintf(label, sizeof(label), "BYPASS: FAILED - TAP TO RETRY");
-            accent = IM_COL32(255, 70, 70, 255);
-        } else if (state == 3) {
-            snprintf(label, sizeof(label), "BYPASS: WAIT FOR LOBBY");
-            accent = IM_COL32(255, 200, 70, 255);
-        } else {
-            snprintf(label, sizeof(label), "BYPASS OFF - TAP TO RUN");
-        }
-        if (have)
-            snprintf(tip, sizeof(tip),
-                     "LuaSkins bypass: applied %d, failed %d, modules %d, tables %d, runs %d%s%s",
-                     applied, failed, modules, tables, runs,
-                     err ? ", err: " : "", err ? err : "");
-        else
-            snprintf(tip, sizeof(tip), "Run the built-in bypass Lua now");
-
-        const float x = 652.f, y = 171.f, w = 320.f, h = 31.f;
-        const bool clicked = hit(c, "##hdr_bypass_run", x, y, w, h, true, tip);
-        const bool hovered = ImGui::IsItemHovered();
-        panel(c, x, y, w, h, accent);
-        c.rect(x + 1.5f, y + 2.f, 3.5f, h - 4.f, accent, 1);
-        if (hovered)
-            c.dl->AddRect(c.p(x, y), c.p(x + w, y + h), accent, 5.f * c.scale, 0, 1.6f * c.scale);
-        c.text(x + 14.f, y + 6.f, label, 17.f, White, w - 26.f);
-        if (clicked)
-            notifyFeature("LuaSkins BYPASS", Wand, api.run ? api.run() : false);
-    }
-
-    // ---- Плавающая кнопка bypass ---------------------------------------
-    // Рисуется отдельным окном поверх меню: не зависит от вкладки, от SAFE
-    // MODE, от обрезки контента и от раскладки страницы. Если этой кнопки не
-    // видно — значит собрался не этот Menu.mm (см. штамп сборки внизу).
-    static void bypassOverlay() {
-        BypassApi &api = bypassApi();
-        const int state = api.state ? api.state() : 0;
-        int applied = 0, failed = 0, modules = 0, tables = 0, runs = 0;
-        const char* err = nullptr;
-        const bool have = api.stats ? api.stats(&applied, &failed, &modules,
-                                               &tables, &runs, &err) : false;
-        static char label[96];
-        static char line[192];
-        ImU32 accent = IM_COL32(120, 124, 132, 255);
-        if (!api.ready()) {
-            snprintf(label, sizeof(label), "BYPASS: NO API");
-            accent = IM_COL32(255, 70, 70, 255);
-            snprintf(line, sizeof(line), "MirStarLuaSkins.mm is not linked");
-        } else if (state == 1) {
-            accent = (have && failed > 0) ? IM_COL32(255, 200, 70, 255) : IM_COL32(70, 220, 120, 255);
-            if (have && applied > 0)
-                snprintf(label, sizeof(label), "BYPASS ON  %d PATCHES", applied);
-            else
-                snprintf(label, sizeof(label), "BYPASS APPLIED");
-            snprintf(line, sizeof(line), "applied %d / failed %d / modules %d / runs %d",
-                     applied, failed, modules, runs);
-        } else if (state == 2) {
-            snprintf(label, sizeof(label), "BYPASS FAILED  TAP TO RETRY");
-            accent = IM_COL32(255, 70, 70, 255);
-            snprintf(line, sizeof(line), "%s", err ? err : "run error, see log");
-        } else if (state == 3) {
-            snprintf(label, sizeof(label), "BYPASS: WAIT FOR LOBBY");
-            accent = IM_COL32(255, 200, 70, 255);
-            snprintf(line, sizeof(line), "open lobby first, then tap");
-        } else {
-            snprintf(label, sizeof(label), "RUN BYPASS");
-            snprintf(line, sizeof(line), "not run yet");
-        }
-        const ImVec4 bg(.02f, .03f, .05f, .92f);
-        const ImVec4 edge(((accent >> IM_COL32_R_SHIFT) & 0xFF) / 255.f,
-                          ((accent >> IM_COL32_G_SHIFT) & 0xFF) / 255.f,
-                          ((accent >> IM_COL32_B_SHIFT) & 0xFF) / 255.f, 1.f);
-        ImGui::SetNextWindowPos(ImVec2(12.f, 12.f), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(.92f);
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
-        ImGui::PushStyleColor(ImGuiCol_Border, edge);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.f, 8.f));
-        if (ImGui::Begin("##luaskins_bypass_overlay", nullptr,
-                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
-                             ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_NoFocusOnAppearing)) {
-            ImGui::TextColored(edge, "LuaSkins BYPASS");
-            ImGui::Spacing();
-            if (ImGui::Button(label, ImVec2(258.f, 44.f)))
-                notifyFeature("LuaSkins BYPASS", Wand, api.run ? api.run() : false);
-            ImGui::Spacing();
-            ImGui::TextDisabled("%s", line);
-        }
-        ImGui::End();
-        ImGui::PopStyleVar(3);
-        ImGui::PopStyleColor(2);
+        if (!api.ready()) { nextTry = now + 4.0; return; }
+        if (api.state && api.state() == 1) { done = true; return; }
+        if (api.run) api.run();
+        nextTry = now + 4.0;
     }
 
     static void frame(const Canvas& c, int& page) {
@@ -1603,18 +1517,18 @@ namespace CyberMenu {
             c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(468, 5), c.p(468 + w, 5 + h),
                            {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 255));
         }
-        const int safePages[] = {1, 2, 5, 4};
-        const char* safeLabels[] = {"Visuals", "Aimbot", "SkinHack", "Settings"};
-        const int safeGlyphs[] = {Eye, Target, Flame, Gear};
+        const int safePages[] = {1, 2, 4};
+        const char* safeLabels[] = {"Visuals", "Aimbot", "Settings"};
+        const int safeGlyphs[] = {Eye, Target, Gear};
         // News is intentionally removed from both menu modes.
         const int fullPages[] = {1, 2, 3, 5, 4};
         const char* fullLabels[] = {"Visuals", "Aimbot", "Memory", "SkinHack", "Settings"};
         const int fullGlyphs[] = {Eye, Target, MemoryChip, Flame, Gear};
         const char* pageTitles[] = {"", "Visuals", "Aimbot", "Memory", "Settings", "SkinHack"};
-        const int count = fullHackMode ? 5 : 4;
+        const int count = fullHackMode ? 5 : 3;
         const float y = 103.f, gap = 18.f, h = 50.f;
-        const float w = fullHackMode ? 172.f : 198.f;
-        const float x0 = fullHackMode ? 45.f : 152.f;
+        const float w = fullHackMode ? 172.f : 246.f;
+        const float x0 = fullHackMode ? 45.f : 227.f;
         for (int i = 0; i < count; ++i) {
             const int targetPage = fullHackMode ? fullPages[i] : safePages[i];
             const char* label = fullHackMode ? fullLabels[i] : safeLabels[i];
@@ -1632,7 +1546,6 @@ namespace CyberMenu {
         c.dl->AddRect(c.p(20, 166), c.p(1004, 660), IM_COL32(255, 255, 255, 255),
                       17.f * c.scale, 0, 2.1f * c.scale);
         c.text(43, 178, pageTitles[ImClamp(page, 0, 5)], 21.f, White, 300.f);
-        bypassHeader(c);
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
         // Штамп сборки: если в левом верхнем углу меню нет этой надписи — значит собрался
         // другой Menu.mm (старый .o, другой путь, старый .deb), а не этот файл.
@@ -2263,7 +2176,7 @@ namespace CyberMenu {
 
     static void skinhack(const Canvas& c) {
         heading(c, "SKIN HACK", 282, 164, 329, Flame);
-        heading(c, "APPEARANCE / PATCHES", 633, 164, 329, Wand);
+        heading(c, "APPEARANCE", 633, 164, 329, Wand);
 
         bool dirty = false;
         struct Row {
@@ -2286,9 +2199,6 @@ namespace CyberMenu {
         for (int i = 0; i < 9; ++i)
             if (toggle(c, rows[i].label, rows[i].id, rows[i].value, 282, 215 + i * 37.f, 329, rows[i].glyph))
                 dirty = true;
-
-        if (toggle(c, "ANTI-CHEAT PATCH", "##sh_anticheat", &SHCfg.AntiCheat, 633, 215, 329, Shield))
-            dirty = true;
 
         struct Button {
             const char* label;
@@ -2332,8 +2242,6 @@ namespace CyberMenu {
 
         c.text(633, 472, "WEAPON / VEHICLE SKINS", 15, Muted, 300);
         c.text(633, 494, "pick a style in the popups above", 14, Muted, 300);
-        c.text(633, 522, "ANTI-CHEAT PATCH", 15, Muted, 300);
-        c.text(633, 544, "applies while SkinHack is ON", 14, Muted, 300);
 
         if (dirty) SkinHackSaveSettings();
     }
@@ -2451,6 +2359,36 @@ namespace CyberMenu {
 
 // HMOOD__TG@i_8_f
 
+    // Строка состояния Lua-модуля. Живёт только здесь, во вкладке Memory:
+    // из шапки, из Settings и из остальных разделов все надписи bypass убраны,
+    // чтобы не мешали. Слева тумблер Luaskin, справа состояние самого bypass.
+    static void luaStatusRow(const Canvas& c) {
+        panel(c, 287.f, 584.f, 666.f, 44.f, IM_COL32(120, 124, 132, 255));
+        const bool clicked = hit(c, "##mem_luaskin", 287.f, 584.f, 214.f, 44.f, true,
+                                 "Lua skins: apply skins through the game's Lua VM");
+        const ImU32 dot = LuaSkinsEnabled ? IM_COL32(235, 235, 235, 255)
+                                          : IM_COL32(105, 105, 105, 255);
+        c.dl->AddCircleFilled(c.p(306.f, 606.f), 4.5f * c.scale, dot, 18);
+        c.text(319.f, 595.f, "LUASKIN", 16.f, White, 110.f);
+        c.text(393.f, 596.f, LuaSkinsEnabled ? "ON" : "OFF", 15.f, Muted, 60.f);
+        if (clicked) {
+            LuaSkinsEnabled = !LuaSkinsEnabled;
+            [NSUserDefaults.standardUserDefaults setBool:LuaSkinsEnabled forKey:@"HMOODLuaSkins"];
+            MirStarLuaSkinsOnEnabledChanged();
+            if (LuaSkinsEnabled)
+                MirStarLuaSkinsSyncSettings();
+        }
+        const BypassApi &api = bypassApi();
+        const int state = (SkinHackEnabled && api.state) ? api.state() : 0;
+        const char* bypass = "OFF";
+        if (state == 1) bypass = "APPLIED";
+        else if (state == 2) bypass = "FAILED";
+        else if (state == 3) bypass = "WAIT FOR LOBBY";
+        char line[80];
+        snprintf(line, sizeof(line), "LUASKIN BYPASS: %s", bypass);
+        c.text(527.f, 596.f, line, 15.f, state == 1 ? White : Muted, 420.f);
+    }
+
     static void memory(const Canvas& c) {
         static bool absent = false;
         struct Row {
@@ -2486,67 +2424,6 @@ namespace CyberMenu {
                     configManager::putBoolean(config, "SETTINGS", "IPADVIEW", WideView);
             }
          
-       if (toggle(c, "LuaSkins RISKBAN", "##memory_luaskins", &LuaSkinsEnabled,
-                   287.f, 480.f, 315.f, Wand)) {
-            [NSUserDefaults.standardUserDefaults setBool:LuaSkinsEnabled forKey:@"HMOODLuaSkins"];
-            [NSUserDefaults.standardUserDefaults synchronize];
-            MirStarLuaSkinsOnEnabledChanged();
-            if (LuaSkinsEnabled)
-                MirStarLuaSkinsSyncSettings();
-            HMOODRestartGame();
-        }
-
-        // Ручной запуск самого bypass-кода (без перезапуска игры).
-        // Кнопка стоит отдельной строкой сразу под RISKBAN и не зависит от
-        // версии MirStarLuaSkins.h — API берётся из рантайма.
-        {
-            BypassApi &api = bypassApi();
-            const int bypassState = api.state ? api.state() : 0;
-            int nApplied = 0, nFailed = 0, nModules = 0, nTables = 0, nRuns = 0;
-            const char* firstErr = nullptr;
-            const bool haveStats = api.stats ? api.stats(&nApplied, &nFailed, &nModules,
-                                                        &nTables, &nRuns, &firstErr) : false;
-            ImU32 accent = IM_COL32(120, 124, 132, 255);
-            static char bypassLabel[96];
-            if (!api.ready()) {
-                snprintf(bypassLabel, sizeof(bypassLabel), "API NOT LOADED");
-                accent = IM_COL32(255, 70, 70, 255);
-            } else if (bypassState == 1) {
-                accent = (haveStats && nFailed > 0) ? IM_COL32(255, 200, 70, 255)
-                                                    : IM_COL32(70, 220, 120, 255);
-                if (haveStats && nApplied > 0)
-                    snprintf(bypassLabel, sizeof(bypassLabel), "TAP TO RE-RUN  %d PATCHES", nApplied);
-                else
-                    snprintf(bypassLabel, sizeof(bypassLabel), "APPLIED  TAP TO RE-RUN");
-            } else if (bypassState == 2) {
-                snprintf(bypassLabel, sizeof(bypassLabel), "FAILED  TAP TO RETRY");
-                accent = IM_COL32(255, 70, 70, 255);
-            } else if (bypassState == 3) {
-                snprintf(bypassLabel, sizeof(bypassLabel), "WAIT FOR LOBBY");
-                accent = IM_COL32(255, 200, 70, 255);
-            } else {
-                snprintf(bypassLabel, sizeof(bypassLabel), "TAP TO RUN BYPASS");
-            }
-
-            panel(c, 287.f, 516.f, 315.f, 48.f, accent);
-            c.rect(288.5f, 518.5f, 3.5f, 43.f, accent, 1);
-            icon(c, Wand, 297.f, 528.f, 24, accent);
-            c.text(331.f, 519.f, "LuaSkins BYPASS", 15.f, White, 260.f);
-            c.text(331.f, 537.f, bypassLabel, 17.f, accent, 260.f);
-
-            static char bypassTip[320];
-            if (haveStats)
-                snprintf(bypassTip, sizeof(bypassTip),
-                         "Run the built-in bypass Lua now · applied %d · failed %d · modules %d · tables %d · runs %d%s%s",
-                         nApplied, nFailed, nModules, nTables, nRuns,
-                         firstErr ? " · err: " : "", firstErr ? firstErr : "");
-            else
-                snprintf(bypassTip, sizeof(bypassTip),
-                         "Run the built-in bypass Lua now · not run yet");
-            if (hit(c, "##memory_bypass_run", 287.f, 516.f, 315.f, 48.f, true, bypassTip))
-                notifyFeature("LuaSkins BYPASS", Wand, api.run ? api.run() : false);
-        }
-        
         if (WideView) {
             float view = (float)WideValue;
             const bool committed = slider(c, "##ipad_view_inline", "Wide", &view, 80.f, 160.f,
@@ -2572,8 +2449,13 @@ namespace CyberMenu {
                        638, rightY, 315, Reset))
                 configManager::putFloat(config, "MEMORY", "CROSSSPIN_SPEED", MemoryCrossSpinSpeed);
         }
-        icon(c, Gear, 576, 556, 18, Muted);
-        if (hit(c, "##memory_more", 564, 545, 38, 38, true, "More memory options"))
+        // Дополнительные опции - отдельной строкой в левом столбце, чтобы
+        // шестерёнка не висела поверх правой колонки.
+        panel(c, 287.f, 492.f, 315.f, 48.f, IM_COL32(120, 124, 132, 255));
+        icon(c, Gear, 298.f, 504.f, 24, White);
+        c.text(332.f, 496.f, "MORE MEMORY OPTIONS", 15.f, White, 250.f);
+        c.text(332.f, 514.f, "extra toggles and sliders", 15.f, Muted, 250.f);
+        if (hit(c, "##memory_more", 287.f, 492.f, 315.f, 48.f, true, "More memory options"))
             ImGui::OpenPopup("Memory options");
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
         if (ImGui::BeginPopup("Memory options")) {
@@ -2591,6 +2473,7 @@ namespace CyberMenu {
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar();
+        luaStatusRow(c);
     }
 
 // HMOOD__TG@i_8_f
@@ -2745,7 +2628,7 @@ namespace CyberMenu {
                     saveAimSettings();
                 }
             }
-            if (!fullHackMode && page != 1 && page != 2 && page != 4 && page != 5) page = 1;
+            if (!fullHackMode && page != 1 && page != 2 && page != 4) page = 1;
             motion.update(page);
             frame(c, page);
             Settings::Tab = page;
@@ -2792,15 +2675,6 @@ namespace CyberMenu {
 // HMOOD__TG@i_8_f
 
 
-void DrawMenuHudBadge(ImDrawList* draw, ImVec2 center, float diameter) {
-    auto& badge = CyberMenu::artwork(2);
-    if (!badge.texture || diameter <= 0.f) return;
-    const float radius = diameter * .5f;
-    draw->AddImage((__bridge ImTextureID)badge.texture,
-                   ImVec2(center.x - radius, center.y - radius),
-                   ImVec2(center.x + radius, center.y + radius));
-}
-
 // HMOOD__TG@i_8_f
 void RenderMenu() {
     WOLFLicenseStart();
@@ -2840,8 +2714,6 @@ void RenderMenu() {
 
     ImGui::SetNextWindowSize(winSz, ImGuiCond_FirstUseEver);
     ImGui::GetStyle().WindowRounding = 3.5;
+    CyberMenu::autoBypassTick();
     CyberMenu::render();
-    // Кнопка bypass живёт отдельным окном поверх меню — видна на любой вкладке.
-    if (MenDeal)
-        CyberMenu::bypassOverlay();
 }
