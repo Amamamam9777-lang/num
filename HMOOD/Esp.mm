@@ -882,10 +882,38 @@ static inline FVector CrossVec(const FVector& a, const FVector& b) {
     return FVector{a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X};
 }
 
-static inline bool TraceTo(ASTExtraPlayerCharacter* p, const FVector& point) {
-    if (!g_PlayerController || gBudget <= 0) return false;
+// ---------------------------------------------------------------------------
+//  Проверка видимости точки.
+//
+//  В UE-подобном SDK: AActor::LineOfSightTo(Other, ViewPoint, bAlternateChecks)
+//  пускает луч ОТ ViewPoint К актору Other (ViewPoint = "откуда смотрим").
+//  Раньше на это место передавалась сама цель, то есть луч шёл от кости к
+//  телу того же игрока: он ничего не перекрывал и всегда возвращал true.
+//  Отсюда и был весь скелет зелёным за стеной.
+//
+//  Теперь наоборот: ViewPoint - точка на кости, Other - PlayerCameraManager
+//  (его локация каждый тик равна позиции камеры). Луч идёт от кости к камере,
+//  а это ровно то, что нужно. Тот же вызов уже используется в проекте для
+//  радара/линии по видимости (Engine.mm), значит сигнатура рабочая.
+// ---------------------------------------------------------------------------
+static inline bool PointVisible(const FVector& point) {
+    if (!g_PlayerController) return false;
+    if (gBudget <= 0) return false;
     --gBudget;
-    return g_PlayerController->LineOfSightTo(p, point, true);
+    FVector from = point;   // неконстантная копия: в SDK аргумент может быть FVector&
+    if (g_PlayerController->PlayerCameraManager)
+        return g_PlayerController->LineOfSightTo(g_PlayerController->PlayerCameraManager, from, true);
+    return true;   // камеры нет - не гасим скелет
+}
+
+// Точка чуть в стороне от кости по направлению к камере: луч не должен
+// начинаться внутри собственного меша цели, иначе получаем ложное "не видно".
+static inline FVector SurfacePoint(const FVector& bone, const FVector& eye, float radius) {
+    const float tx = eye.X - bone.X, ty = eye.Y - bone.Y, tz = eye.Z - bone.Z;
+    const float len = sqrtf(tx * tx + ty * ty + tz * tz);
+    if (len < 20.f) return bone;
+    const float k = (radius * 1.5f + 4.f) / len;
+    return FVector{bone.X + tx * k, bone.Y + ty * k, bone.Z + tz * k};
 }
 
 void BeginFrame(double now, int budget) {
@@ -906,17 +934,28 @@ void BeginFrame(double now, int budget) {
 }
 
 static void Update(ASTExtraPlayerCharacter* p, const FVector& eye, Entry& e) {
-    bool vis[kCount];
+    FVector pts[kCount];
+    bool    have[kCount];
+    bool    vis[kCount];
+
+    // 1) каждая кость проверяется отдельно: точка у поверхности кости -> камера
     for (int i = 0; i < kCount; ++i) {
-        const FVector b = p->GetBonePos(kBoneNames[i], FVector());
-        vis[i] = (b.X || b.Y || b.Z) ? TraceTo(p, b) : false;
+        pts[i]  = p->GetBonePos(kBoneNames[i], FVector());
+        have[i] = (pts[i].X || pts[i].Y || pts[i].Z);
+        vis[i]  = e.bone[i];
+        if (!have[i]) { vis[i] = false; continue; }
+        if (gBudget <= 0) continue;            // бюджет кончился - держим прошлое состояние
+        const FVector probe = SurfacePoint(pts[i], eye, kRadius[i]);
+        vis[i] = PointVisible(probe) || PointVisible(pts[i]);
         if (vis[i]) e.stamp[i] = gNow;
     }
 
-    // граничные кости (сосед виден, а сама нет) добиваем двумя точками вбок
-    // от оси взгляда - именно так ловится рука или плечо, торчащие из укрытия
-    for (int i = 0; i < kCount && gBudget > 24; ++i) {
-        if (vis[i]) continue;
+    // 2) граничные кости (сосед виден, а сама кость нет): рука / плечо / голова,
+    //    торчащие из-за укрытия. Щупаем вбок и вверх-вниз по толщине конечности.
+    for (int i = 0; i < kCount; ++i) {
+        if (!have[i] || vis[i]) continue;
+        if (gBudget < 32) break;
+
         bool edge = false;
         for (int l = 0; l < kLinkCount; ++l) {
             const int a = kLinks[l][0], b = kLinks[l][1];
@@ -924,24 +963,23 @@ static void Update(ASTExtraPlayerCharacter* p, const FVector& eye, Entry& e) {
         }
         if (!edge) continue;
 
-        FVector bone = p->GetBonePos(kBoneNames[i], FVector());
-        if (!(bone.X || bone.Y || bone.Z)) continue;
+        const float vx = eye.X - pts[i].X, vy = eye.Y - pts[i].Y, vz = eye.Z - pts[i].Z;
+        FVector side = CrossVec(FVector{vx, vy, vz}, FVector{0.f, 0.f, 1.f});
+        const float sl = sqrtf(side.X * side.X + side.Y * side.Y + side.Z * side.Z);
+        if (sl < .01f) continue;
 
-        // operator- в SDK не const, поэтому копируем eye в неконстантную переменную
-        FVector eyeCopy = eye;
-        FVector dir = bone - eyeCopy;
-        if (!(dir.X || dir.Y || dir.Z)) continue;
+        const float r = kRadius[i] * 1.6f + 3.f;
+        side = FVector{side.X / sl * r, side.Y / sl * r, side.Z / sl * r};
 
-        FVector side = CrossVec(dir, FVector{0.f, 0.f, 1.f});
-        const float len = sqrtf(side.X * side.X + side.Y * side.Y + side.Z * side.Z);
-        if (len < .01f) continue;
-
-        const float r = kRadius[i];
-        side = FVector{side.X / len * r, side.Y / len * r, side.Z / len * r};
-        if (TraceTo(p, FVector{bone.X + side.X, bone.Y + side.Y, bone.Z + side.Z}) ||
-            TraceTo(p, FVector{bone.X - side.X, bone.Y - side.Y, bone.Z - side.Z})) {
-            vis[i] = true;
-            e.stamp[i] = gNow;
+        const FVector probes[4] = {
+            FVector{pts[i].X + side.X, pts[i].Y + side.Y, pts[i].Z + side.Z},
+            FVector{pts[i].X - side.X, pts[i].Y - side.Y, pts[i].Z - side.Z},
+            FVector{pts[i].X, pts[i].Y, pts[i].Z + r},
+            FVector{pts[i].X, pts[i].Y, pts[i].Z - r}
+        };
+        for (int k = 0; k < 4; ++k) {
+            if (gBudget <= 0) break;
+            if (PointVisible(probes[k])) { vis[i] = true; e.stamp[i] = gNow; break; }
         }
     }
 
@@ -970,23 +1008,21 @@ const Entry* Evaluate(ASTExtraPlayerCharacter* p, const FVector& eye) {
         return &e;
     }
 
-    if (!e.primed && gBudget >= kCount) {
+    if (!e.primed && gBudget >= kCount * 2 + 12) {
         e.lastUpdate = gNow;
         e.primed = true;
         Update(p, eye, e);
         return &e;
     }
 
-    if (e.primed && gNow - e.lastUpdate >= gRefresh && gBudget >= kCount) {
+    if (e.primed && gNow - e.lastUpdate >= gRefresh && gBudget >= kCount * 2 + 12) {
         e.lastUpdate = gNow;
         Update(p, eye, e);
         return &e;
     }
 
-    if (!e.primed) {   // ещё не считали и бюджета нет - показываем как видимого
-        for (int i = 0; i < kCount; ++i) e.bone[i] = true;
-        e.visibleCount = kCount;
-        e.anyVisible = true;
+    if (!e.primed) {   // бюджета нет - рисуем как было, без вспышки зелёного
+        // (первый кадр в кадре без бюджета кости остаются красными)
     }
     return &e;
 }
