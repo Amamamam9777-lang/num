@@ -2,6 +2,7 @@
  
 
 #import "Engine.h"
+#include "SkinHack.h"
 #import "WOLFLicense.h"
 #include "menu.h"
 #include "esp.h"
@@ -1210,6 +1211,11 @@ static bool AimVisiblePoint(ASTExtraPlayerCharacter* player, ASTExtraPlayerContr
     const FVector eye = AimEye(controller);
     const int prefer = Settings::Aimbot::SilentAimSettings::Aimpositon;
     if (AimVis::BestPoint(player, eye, prefer, out)) return true;
+    // ни одной видимой кости: если пользователь снял "Skip enemies fully behind cover",
+    // берём кость напрямую (иначе аим/сила-аим молча не работали по скрытой цели)
+    if (AimVisibleCheck && !AimOnlyVisible) {
+        if (AimVis::RawPoint(player, prefer, out)) return true;
+    }
     if (!AimVisibleCheck) {
         const FVector f = GetBestBonePosVisible(player, controller, eye);
         if (f.X || f.Y || f.Z) { *out = f; return true; }
@@ -2054,6 +2060,9 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
                             g_LocalPlayer = localPlayer;
                             g_PlayerController = localPlayerController;
                             g_LocalController = localPlayerController;
+
+                            // --- SkinHack: скины + патчи анти-чита (раздел меню SkinHack)
+                            SkinHackTick((void *)localPlayer, (void *)localPlayerController);
 
                         auto* camera = localPlayer->ThirdPersonCameraComponent;
                         static uintptr_t previousCamera = 0;

@@ -30,6 +30,7 @@
 #include "menu.h"
 #import <sys/sysctl.h>
 #import "MirStarLuaSkins.h"
+#include "SkinHack.h"
 #import <sys/stat.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -1602,17 +1603,17 @@ namespace CyberMenu {
             c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(468, 5), c.p(468 + w, 5 + h),
                            {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 255));
         }
-        const int safePages[] = {1, 2, 4};
-        const char* safeLabels[] = {"Visuals", "Aimbot", "Settings"};
-        const int safeGlyphs[] = {Eye, Target, Gear};
+        const int safePages[] = {1, 2, 5, 4};
+        const char* safeLabels[] = {"Visuals", "Aimbot", "SkinHack", "Settings"};
+        const int safeGlyphs[] = {Eye, Target, Flame, Gear};
         // News is intentionally removed from both menu modes.
-        const int fullPages[] = {1, 2, 3, 4};
-        const char* fullLabels[] = {"Visuals", "Aimbot", "Memory", "Settings"};
-        const int fullGlyphs[] = {Eye, Target, MemoryChip, Gear};
-        const char* pageTitles[] = {"", "Visuals", "Aimbot", "Memory", "Settings"};
-        const int count = fullHackMode ? 4 : 3;
+        const int fullPages[] = {1, 2, 3, 5, 4};
+        const char* fullLabels[] = {"Visuals", "Aimbot", "Memory", "SkinHack", "Settings"};
+        const int fullGlyphs[] = {Eye, Target, MemoryChip, Flame, Gear};
+        const char* pageTitles[] = {"", "Visuals", "Aimbot", "Memory", "Settings", "SkinHack"};
+        const int count = fullHackMode ? 5 : 4;
         const float y = 103.f, gap = 18.f, h = 50.f;
-        const float w = fullHackMode ? 220.f : 270.f;
+        const float w = fullHackMode ? 172.f : 198.f;
         const float x0 = fullHackMode ? 45.f : 152.f;
         for (int i = 0; i < count; ++i) {
             const int targetPage = fullHackMode ? fullPages[i] : safePages[i];
@@ -1630,7 +1631,7 @@ namespace CyberMenu {
         }
         c.dl->AddRect(c.p(20, 166), c.p(1004, 660), IM_COL32(255, 255, 255, 255),
                       17.f * c.scale, 0, 2.1f * c.scale);
-        c.text(43, 178, pageTitles[ImClamp(page, 0, 4)], 21.f, White, 300.f);
+        c.text(43, 178, pageTitles[ImClamp(page, 0, 5)], 21.f, White, 300.f);
         bypassHeader(c);
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
         // Штамп сборки: если его не видно внизу меню — значит собрался другой
@@ -2215,6 +2216,128 @@ namespace CyberMenu {
         saveAimSettings();
     }
 
+    // ------------------------------------------------------------------ SkinHack
+    // Отдельный раздел меню: скин-хак (порт из ESA_IOSS) + патчи анти-чита.
+    static const char* const kSuitSkinNames[] = {"BLOOD RAVEN", "GOLDEN PHARAOH", "AVALANCHE",
+                                                 "IRRESIDENCE", "POSEIDON", "ARCANE JESTER",
+                                                 "SILVANUS", "X-SUIT 8", "X-SUIT 9"};
+    static const char* const kHelmetSkinNames[] = {"BLOOD RAVEN", "GOLDEN PHARAOH", "AVALANCHE",
+                                                   "IRRESIDENCE", "POSEIDON", "ARCANE JESTER",
+                                                   "SILVANUS", "SILVANUS II"};
+    static const char* const kEmoteSkinNames[] = {"EMOTE 1", "EMOTE 2", "EMOTE 3", "EMOTE 4",
+                                                  "EMOTE 5", "EMOTE 6", "EMOTE 7", "EMOTE 8",
+                                                  "EMOTE 9"};
+
+    static const char* const* skinVariantLabels() {
+        static std::vector<std::string> store;
+        static std::vector<const char*> ptrs;
+        if (store.empty()) {
+            store.reserve(48);
+            store.push_back("DEFAULT");
+            for (int i = 1; i < 48; ++i)
+                store.push_back("SKIN " + std::to_string(i));
+            for (auto& s : store) ptrs.push_back(s.c_str());
+        }
+        return ptrs.data();
+    }
+
+    static void skinhackList(const char* popup, int first, int last) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
+        if (ImGui::BeginPopup(popup)) {
+            const char* const* labels = skinVariantLabels();
+            bool changed = false;
+            for (int target = first; target <= last; ++target) {
+                const int variants = SkinHackTargetVariants(target);
+                if (variants < 2) continue;
+                int value = ImClamp(SkinHackTargetGet(target), 0, variants - 1);
+                if (MenuLocale::combo(SkinHackTargetName(target), &value, labels, variants)) {
+                    SkinHackTargetSet(target, value);
+                    changed = true;
+                }
+            }
+            if (changed) SkinHackSaveSettings();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar();
+    }
+
+    static void skinhack(const Canvas& c) {
+        heading(c, "SKIN HACK", 282, 164, 329, Flame);
+        heading(c, "APPEARANCE / PATCHES", 633, 164, 329, Wand);
+
+        bool dirty = false;
+        struct Row {
+            const char* label;
+            const char* id;
+            bool* value;
+            int glyph;
+        };
+        Row rows[] = {
+            {"SKIN HACK", "##sh_master", &SkinHackEnabled, Flame},
+            {"WEAPON SKINS", "##sh_weapons", &SHCfg.WeaponSkins, Target},
+            {"X-SUIT", "##sh_suit", &SHCfg.Outfit, Shield},
+            {"HELMET", "##sh_helmet", &SHCfg.Helmett, Shield},
+            {"BACKPACK", "##sh_bag", &SHCfg.Bagg, Loot},
+            {"PARACHUTE", "##sh_para", &SHCfg.Parachute, PaperPlane},
+            {"VEHICLE SKINS", "##sh_vehicle", &SHCfg.VehicleSkins, Car},
+            {"EMOTES", "##sh_emote", &SHCfg.Emote, Gamepad},
+            {"DEAD BOX", "##sh_deadbox", &SHCfg.DeadBox, Skull},
+        };
+        for (int i = 0; i < 9; ++i)
+            if (toggle(c, rows[i].label, rows[i].id, rows[i].value, 282, 215 + i * 37.f, 329, rows[i].glyph))
+                dirty = true;
+
+        if (toggle(c, "ANTI-CHEAT PATCH", "##sh_anticheat", &SHCfg.AntiCheat, 633, 215, 329, Shield))
+            dirty = true;
+
+        struct Button {
+            const char* label;
+            const char* id;
+            const char* popup;
+            float y;
+        };
+        Button buttons[] = {{"WEAPON SKINS", "##sh_weapons_btn", "SkinHack weapons", 257.f},
+                            {"VEHICLE SKINS", "##sh_vehicle_btn", "SkinHack vehicles", 299.f}};
+        for (int i = 0; i < 2; ++i) {
+            const float x = 633, y = buttons[i].y, w = 329;
+            panel(c, x, y, w, 36);
+            icon(c, Wand, x + 8, y + 8, 20, Red);
+            c.text(x + 38, y + 7, buttons[i].label, 19, White, w - 66);
+            c.dl->AddTriangleFilled(c.p(x + w - 21, y + 14), c.p(x + w - 11, y + 14),
+                                    c.p(x + w - 16, y + 23), Red);
+            if (hit(c, buttons[i].id, x, y, w, 36))
+                ImGui::OpenPopup(buttons[i].popup);
+        }
+        skinhackList("SkinHack weapons", SHG_AKM, SHG_QBZ);
+        skinhackList("SkinHack vehicles", SHG_Moto, SHG_Boat);
+
+        int suit = ImClamp(SHCfg.bag, 1, 9) - 1;
+        c.text(633, 351, "X-SUIT", 16, White, 78);
+        if (combo(c, "##sh_suit_style", &suit, kSuitSkinNames, 9, 715, 342, 247, 30)) {
+            SHCfg.bag = suit + 1;
+            dirty = true;
+        }
+        int helmet = ImClamp(SHCfg.helmet, 1, 8) - 1;
+        c.text(633, 391, "HELMET", 16, White, 78);
+        if (combo(c, "##sh_helmet_style", &helmet, kHelmetSkinNames, 8, 715, 382, 247, 30)) {
+            SHCfg.helmet = helmet + 1;
+            dirty = true;
+        }
+        int emote = ImClamp(SHCfg.emote, 0, 8);
+        c.text(633, 431, "EMOTE", 16, White, 78);
+        if (combo(c, "##sh_emote_style", &emote, kEmoteSkinNames, 9, 715, 422, 247, 30)) {
+            SHCfg.emote = emote;
+            dirty = true;
+        }
+
+        c.text(633, 472, "WEAPON / VEHICLE SKINS", 15, Muted, 300);
+        c.text(633, 494, "pick a style in the popups above", 14, Muted, 300);
+        c.text(633, 522, "ANTI-CHEAT PATCH", 15, Muted, 300);
+        c.text(633, 544, "applies while SkinHack is ON", 14, Muted, 300);
+
+        if (dirty) SkinHackSaveSettings();
+    }
+
     static void aim(const Canvas& c) {
         heading(c, "AIM SETTINGS", 287, 164, 289);
         heading(c, "AIM CONTROL", 603, 164, 365, List);
@@ -2622,7 +2745,7 @@ namespace CyberMenu {
                     saveAimSettings();
                 }
             }
-            if (!fullHackMode && page != 1 && page != 2 && page != 4) page = 1;
+            if (!fullHackMode && page != 1 && page != 2 && page != 4 && page != 5) page = 1;
             motion.update(page);
             frame(c, page);
             Settings::Tab = page;
@@ -2641,6 +2764,9 @@ namespace CyberMenu {
             switch (page) {
             case 1:
                 visual(content);
+                break;
+            case 5:
+                skinhack(content);
                 break;
             case 2:
                 aim(content);
