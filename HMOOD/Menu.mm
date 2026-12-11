@@ -53,6 +53,7 @@ extern std::string SDKvaT(const std::string& __in);
 extern bool hideNameKillMsg;
 extern bool textBorder;
 extern bool boneVisibleCheck, boneOnlyVisible, boneDimHidden, boneGlow;
+extern bool AimVisibleCheck, AimOnlyVisible, AimNoWallShot;
 extern bool hideHacker;
 extern bool Enable;
 extern bool 自动开火;
@@ -2007,6 +2008,9 @@ namespace CyberMenu {
         configManager::putInteger(config, "AIMBOT", "MODE", Settings::Aimbot::AimMethod);
         configManager::putBoolean(config, "AIMBOT", "AIM_LINE", Settings::Aimbot::SilentAimSettings::AimingLine);
         configManager::putBoolean(config, "AIMBOT", "VISCHECK", Settings::isVisibilityCheck);
+        configManager::putBoolean(config, "AIMBOT", "AIM_VISCHECK", AimVisibleCheck);
+        configManager::putBoolean(config, "AIMBOT", "AIM_ONLYVIS", AimOnlyVisible);
+        configManager::putBoolean(config, "AIMBOT", "AIM_NOWALL", AimNoWallShot);
         configManager::putBoolean(config, "AIMBOT", "IGNOREBOTS", Settings::Aimbot::SilentAimSettings::Highprecisiontracking);
         configManager::putBoolean(config, "AIMBOT", "IGNOREKNOCKED", Settings::Aimbot::SilentAimSettings::AimKnocked);
         configManager::putBoolean(config, "AIMBOT", "SHOWFOV", Settings::Aimbot::SilentAimSettings::EnableFov);
@@ -2132,6 +2136,10 @@ namespace CyberMenu {
                 Settings::Aimbot::AimMethod = 2;
             if (ImGui::IsItemDeactivatedAfterEdit()) saveAimSettings();
             ImGui::EndDisabled();
+            // аим только в реально видимую часть тела
+            if (ImGui::Checkbox("Aim only visible body part", &AimVisibleCheck)) saveAimSettings();
+            if (ImGui::Checkbox("Skip enemies fully behind cover", &AimOnlyVisible)) saveAimSettings();
+            if (ImGui::Checkbox("Never shoot through walls", &AimNoWallShot)) saveAimSettings();
             if (MagicSDK) {
                 ImGui::BeginDisabled();
                 MenuLocale::sliderFloat("Magic X", &magicX, 0, 500);

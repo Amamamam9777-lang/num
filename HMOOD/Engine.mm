@@ -24,6 +24,7 @@
 #include <chrono>
 #include <tuple>
 #include <map>
+#include <unordered_map>
 #include <vector>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -229,6 +230,9 @@ MTLRenderPassDescriptor* renderPassDescriptor = view.currentRenderPassDescriptor
 }
     
 // HMOOD__TG@i_8_f
+// флаги аим-видимости (определены ниже, рядом с модулем AimVis)
+extern bool AimVisibleCheck, AimOnlyVisible, AimNoWallShot;
+
 -(void) readIniConfig {
      
     if(config) {
@@ -275,6 +279,10 @@ MTLRenderPassDescriptor* renderPassDescriptor = view.currentRenderPassDescriptor
     Settings::Aimbot::SilentAimSettings::Aimpositon = ImClamp(configManager::readInteger(config, "AIMBOT", "TARGET", 0), 0, 4);
     Settings::Aimbot::SilentAimSettings::MaxStepDeg = ImClamp(configManager::readFloat(config, "AIMBOT", "MAX_STEP", 2.f), .3f, 8.f);
     Settings::isVisibilityCheck = configManager::readBoolean(config, "AIMBOT", "VISCHECK", true);
+    // аим бьёт только в реально видимую часть тела (по умолчанию включено)
+    AimVisibleCheck = configManager::readBoolean(config, "AIMBOT", "AIM_VISCHECK", true);
+    AimOnlyVisible  = configManager::readBoolean(config, "AIMBOT", "AIM_ONLYVIS", true);
+    AimNoWallShot   = configManager::readBoolean(config, "AIMBOT", "AIM_NOWALL",  true);
     AimSmooth = ImClamp(configManager::readFloat(config, "AIMBOT", "SPEED", 5.f), 2.f, 30.f);
     Cross = ImClamp(configManager::readFloat(config, "AIMBOT", "FOV", 200.f), 30.f, 300.f);
     SilentAimMaxDistance = ImClamp(configManager::readFloat(config, "AIMBOT", "SILENT_DISTANCE", 150.f), 50.f, 355.f);
@@ -422,7 +430,7 @@ kaddr getRealOffset(kaddr offset){
 long obbbbl() {  
     NSDictionary *infoDictionary = [[NSBundle mainBundle] infoDictionary];
     NSString *BundID = [infoDictionary objectForKey:@"CFBundleIdentifier"];
-  if([BundID containsString:@"ig"]){
+  if([BundID containsString:@"com.tencent.ig"]){
       return getRealOffset(0x10AEEA7E8);  
   }
   if([BundID containsString:@"kr"]){
@@ -431,7 +439,7 @@ long obbbbl() {
   if([BundID containsString:@"rekoo"]){
       return getRealOffset(0x10AF7CE68);  
   }
-  if([BundID containsString:@"vng"]){  
+  if([BundID containsString:@"vn.vng.pubgmobile"]){  
       return getRealOffset(0x10AAAC2E8);
   }
   if([BundID containsString:@"imobile"]){
@@ -519,7 +527,7 @@ NSDictionary *infoDictionary = [[NSBundle mainBundle] infoDictionary];
 NSString *BundID = [infoDictionary objectForKey:@"CFBundleIdentifier"];
 
 uintptr_t decryptOffset = 0;
-if([BundID containsString:@"ig"]){
+if([BundID containsString:@"com.tencent.ig"]){
     decryptOffset = 0x106800304; 
 } else if([BundID containsString:@"vn.vng.pubgmobile"] || [BundID containsString:@"vn"]){
     decryptOffset = 0x1065AA240; 
@@ -879,8 +887,335 @@ if (hideNameKillMsg && g_PlayerController->PlayerKey == FatalDamageParameter->Ca
 
 int glWidth, glHeight;
 
+// ============================================================================
+//  HMOOD__TG@i_8_f
+//  AIM VISIBLE  -  наводка и выстрел только в реально видимую часть тела.
+//
+//  Раньше аим брал одну фиксированную кость (Head / spine_03 / pelvis) и
+//  вообще не смотрел, торчит она из-за укрытия или нет. Отсюда наводка
+//  уходила в стену, а silent aim отправлял пулю в бетон.
+//
+//  Здесь каждая кость проверяется отдельно тем же способом, что и скелетный
+//  visible check: луч идёт от точки у поверхности кости к камере игрока.
+//  Дополнительно щупаются точки вбок/вверх-вниз по толщине конечности - так
+//  ловится рука, плечо или голова, торчащие из-за угла. Возвращается именно
+//  видимая точка у поверхности, поэтому пуля летит в тело, а не в укрытие.
+// ============================================================================
+
+bool AimVisibleCheck = true;   // мастер-выключатель: целиться только в видимые кости
+bool AimOnlyVisible   = true;  // нет ни одной видимой кости - цель не берём совсем
+bool AimNoWallShot    = true;  // не подменять выстрел, если упреждение уводит за стену
+
+namespace AimVis {
+
+constexpr int kCount = 17;
+
+const char* const kBoneNames[kCount] = {
+    "Head", "neck_01", "spine_03", "spine_01", "pelvis",
+    "upperarm_r", "lowerarm_r", "hand_r",
+    "upperarm_l", "lowerarm_l", "hand_l",
+    "thigh_r", "calf_r", "foot_r",
+    "thigh_l", "calf_l", "foot_l"
+};
+
+// «толщина» кости в сантиметрах
+const float kRadius[kCount] = {
+    7.f, 5.f, 6.f, 6.f, 8.f,
+    4.f, 3.5f, 3.f,
+    4.f, 3.5f, 3.f,
+    6.f, 5.f, 3.f,
+    6.f, 5.f, 3.f
+};
+
+// чем меньше число, тем охотнее целимся в эту кость
+const int kPriority[kCount] = {
+    0, 1, 2, 3, 4,
+    8, 10, 12, 9, 11, 13,
+    15, 17, 19, 16, 18, 20
+};
+
+const int kLinks[][2] = {
+    {1,2}, {2,3}, {3,4},
+    {1,5}, {5,6}, {6,7},
+    {1,8}, {8,9}, {9,10},
+    {4,11}, {11,12}, {12,13},
+    {4,14}, {14,15}, {15,16}
+};
+constexpr int kLinkCount = 15;
+
+struct Entry {
+    bool    vis[kCount]   = {};
+    bool    have[kCount]  = {};
+    FVector point[kCount] = {};
+    double  stamp[kCount] = {};
+    int     visibleCount  = 0;
+    bool    any           = false;
+    bool    primed        = false;
+    double  lastUpdate    = 0.0;
+    double  lastSeen      = 0.0;
+};
+
+static std::unordered_map<ASTExtraPlayerCharacter*, Entry> gCache;
+static double gNow        = 0.0;
+static double gRefresh    = 0.07;
+static double gLastPrune  = 0.0;
+static int    gBudget     = 0;
+
 // HMOOD__TG@i_8_f
-static FVector ResolveAimPosition(ASTExtraPlayerCharacter* player, ASTExtraPlayerController* controller);
+static inline FVector CrossVec(const FVector& a, const FVector& b) {
+    return FVector{a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X};
+}
+
+// Луч от точки к камере. Та же схема, что в скелетном visible check,
+// который на глаз работает правильно.
+// HMOOD__TG@i_8_f
+static inline bool PointVisible(const FVector& point, bool useBudget) {
+    if (!g_PlayerController || !g_PlayerController->PlayerCameraManager) return false;
+    if (useBudget) {
+        if (gBudget <= 0) return false;
+        --gBudget;
+    }
+    FVector from = point;   // в SDK аргумент может быть неконстантной ссылкой
+    return g_PlayerController->LineOfSightTo(g_PlayerController->PlayerCameraManager, from, true);
+}
+
+// точка чуть в стороне от кости по направлению к камере: луч не должен
+// начинаться внутри собственного меша цели
+static inline FVector SurfacePoint(const FVector& bone, const FVector& eye, float radius) {
+    const float tx = eye.X - bone.X, ty = eye.Y - bone.Y, tz = eye.Z - bone.Z;
+    const float len = sqrtf(tx * tx + ty * ty + tz * tz);
+    if (len < 20.f) return bone;
+    const float k = (radius * 1.5f + 4.f) / len;
+    return FVector{bone.X + tx * k, bone.Y + ty * k, bone.Z + tz * k};
+}
+
+static void Update(ASTExtraPlayerCharacter* p, const FVector& eye, Entry& e) {
+    FVector pts[kCount];
+
+    // 1) каждая кость отдельно: точка у поверхности -> камера
+    for (int i = 0; i < kCount; ++i) {
+        pts[i]   = p->GetBonePos(kBoneNames[i], FVector());
+        e.have[i] = (pts[i].X || pts[i].Y || pts[i].Z);
+        if (!e.have[i]) { e.vis[i] = false; continue; }
+        if (gBudget <= 0) continue;          // бюджет кончился - держим прошлое состояние
+
+        const FVector probe = SurfacePoint(pts[i], eye, kRadius[i]);
+        if (PointVisible(probe, true)) {
+            e.vis[i]   = true;
+            e.point[i] = probe;
+        } else if (PointVisible(pts[i], true)) {
+            e.vis[i]   = true;
+            e.point[i] = pts[i];
+        } else {
+            e.vis[i] = false;
+        }
+        if (e.vis[i]) e.stamp[i] = gNow;
+    }
+
+    // 2) пограничные кости: сосед виден, а сама кость нет - рука / плечо /
+    //    голова, торчащие из-за укрытия. Щупаем вбок и вверх-вниз.
+    for (int i = 0; i < kCount; ++i) {
+        if (!e.have[i] || e.vis[i]) continue;
+        if (gBudget < 24) break;
+
+        bool edge = false;
+        for (int l = 0; l < kLinkCount; ++l) {
+            const int a = kLinks[l][0], b = kLinks[l][1];
+            if ((a == i && e.vis[b]) || (b == i && e.vis[a])) { edge = true; break; }
+        }
+        if (!edge) continue;
+
+        const float vx = eye.X - pts[i].X, vy = eye.Y - pts[i].Y, vz = eye.Z - pts[i].Z;
+        FVector side = CrossVec(FVector{vx, vy, vz}, FVector{0.f, 0.f, 1.f});
+        const float sl = sqrtf(side.X * side.X + side.Y * side.Y + side.Z * side.Z);
+        if (sl < .01f) continue;
+
+        const float r = kRadius[i] * 1.6f + 3.f;
+        side = FVector{side.X / sl * r, side.Y / sl * r, side.Z / sl * r};
+
+        const FVector probes[4] = {
+            FVector{pts[i].X + side.X, pts[i].Y + side.Y, pts[i].Z + side.Z},
+            FVector{pts[i].X - side.X, pts[i].Y - side.Y, pts[i].Z - side.Z},
+            FVector{pts[i].X, pts[i].Y, pts[i].Z + r},
+            FVector{pts[i].X, pts[i].Y, pts[i].Z - r}
+        };
+        for (int k = 0; k < 4; ++k) {
+            if (gBudget <= 0) break;
+            if (PointVisible(probes[k], true)) {
+                e.vis[i]   = true;
+                e.point[i] = probes[k];
+                e.stamp[i] = gNow;
+                break;
+            }
+        }
+    }
+
+    int count = 0;
+    for (int i = 0; i < kCount; ++i) {
+        // короткий hold 50 мс, чтобы кость не мигала между кадрами
+        const bool on = e.vis[i] || (e.stamp[i] > 0.0 && gNow - e.stamp[i] < 0.05);
+        e.vis[i] = on;
+        if (on) ++count;
+    }
+    e.visibleCount = count;
+    e.any = count > 0;
+}
+
+void BeginFrame(double now, int budget) {
+    gNow   = now;
+    gBudget = budget;
+    gRefresh = 0.06 + 0.004 * (double)gCache.size();
+    if (gRefresh > 0.16) gRefresh = 0.16;
+    if (now - gLastPrune > 3.0) {
+        gLastPrune = now;
+        for (auto it = gCache.begin(); it != gCache.end();) {
+            if (now - it->second.lastSeen > 3.5) it = gCache.erase(it);
+            else ++it;
+        }
+    }
+}
+
+static Entry* Evaluate(ASTExtraPlayerCharacter* p, const FVector& eye) {
+    if (!p) return nullptr;
+    Entry& e = gCache[p];
+    e.lastSeen = gNow;
+
+    const bool need = !e.primed || (gNow - e.lastUpdate >= gRefresh);
+    if (need) {
+        const int saved = gBudget;
+        if (gBudget < 110) gBudget = 110;   // вне кадра рендера даём локальный бюджет
+        e.lastUpdate = gNow;
+        e.primed     = true;
+        Update(p, eye, e);
+        if (saved < 110) gBudget = 0;
+    }
+    return &e;
+}
+
+static inline int PreferToBone(int prefer) {
+    switch (prefer) {
+        case 0:  return 0;    // Head
+        case 1:  return 1;    // Neck
+        case 2:  return 2;    // Body (spine_03)
+        case 3:  return 4;    // Pelvis
+        default: return -1;   // Auto
+    }
+}
+
+// Кость напрямую, без трассировок: нужна, когда видимость не проверяем
+// (Aim Visible Check выключен) или когда бить по скрытой цели всё же разрешено.
+bool RawPoint(ASTExtraPlayerCharacter* p, int prefer, FVector* out) {
+    if (!p || !out) return false;
+    int idx = PreferToBone(prefer);
+    if (idx < 0) {
+        int best = -1, bestScore = 1 << 20;
+        for (int i = 0; i < kCount; ++i) {
+            const FVector b = p->GetBonePos(kBoneNames[i], FVector());
+            if (!(b.X || b.Y || b.Z)) continue;
+            if (kPriority[i] < bestScore) { bestScore = kPriority[i]; best = i; }
+        }
+        if (best < 0) return false;
+        idx = best;
+    }
+    const FVector bone = p->GetBonePos(kBoneNames[idx], FVector());
+    if (!(bone.X || bone.Y || bone.Z)) return false;
+    *out = bone;
+    return true;
+}
+
+// Возвращает видимую точку на теле. prefer - индекс из меню (Aim Target).
+bool BestPoint(ASTExtraPlayerCharacter* p, const FVector& eye, int prefer, FVector* out) {
+    if (!p || !out) return false;
+    *out = FVector{0.f, 0.f, 0.f};
+
+    if (!AimVisibleCheck) {
+        int idx = PreferToBone(prefer);
+        if (idx < 0) idx = 0;
+        const FVector b = p->GetBonePos(kBoneNames[idx], FVector());
+        if (!(b.X || b.Y || b.Z)) return false;
+        *out = b;
+        return true;
+    }
+
+    Entry* e = Evaluate(p, eye);
+    if (!e || !e->any) return false;
+
+    const int chosen = PreferToBone(prefer);
+    if (chosen >= 0 && e->vis[chosen] && (e->point[chosen].X || e->point[chosen].Y || e->point[chosen].Z)) {
+        *out = e->point[chosen];
+        return true;
+    }
+
+    int best = -1, bestScore = 1 << 20;
+    for (int i = 0; i < kCount; ++i) {
+        if (!e->vis[i]) continue;
+        if (!(e->point[i].X || e->point[i].Y || e->point[i].Z)) continue;
+        int score = kPriority[i];
+        if (chosen >= 0) {
+            // то, что ближе к выбранной части тела, предпочтительнее
+            const int d = (i == chosen) ? 0 : abs(kPriority[i] - kPriority[chosen]);
+            score = d;
+        }
+        if (score < bestScore) { bestScore = score; best = i; }
+    }
+    if (best < 0) return false;
+    *out = e->point[best];
+    return true;
+}
+
+// Разовая проверка точки (для упреждения) - без общего бюджета кадра
+bool VisibleNow(const FVector& point) {
+    if (!AimVisibleCheck || !AimNoWallShot) return true;
+    const int saved = gBudget;
+    gBudget = 2;
+    const bool v = PointVisible(point, true);
+    gBudget = saved;
+    return v;
+}
+
+// Упреждение уводит точку за стену - откатываемся назад, к видимой части тела
+FVector ClampPrediction(const FVector& base, const FVector& predicted) {
+    if (!AimVisibleCheck || !AimNoWallShot) return predicted;
+    if (VisibleNow(predicted)) return predicted;
+
+    FVector mid{
+        predicted.X + (base.X - predicted.X) * 0.5f,
+        predicted.Y + (base.Y - predicted.Y) * 0.5f,
+        predicted.Z + (base.Z - predicted.Z) * 0.5f
+    };
+    if (VisibleNow(mid)) return mid;
+    return base;
+}
+
+}  // namespace AimVis
+
+// HMOOD__TG@i_8_f
+static FVector AimEye(ASTExtraPlayerController* controller) {
+    if (controller && controller->PlayerCameraManager)
+        return controller->PlayerCameraManager->CameraCache.POV.Location;
+    if (g_LocalPlayer) {
+        FVector h = g_LocalPlayer->GetBonePos("Head", FVector());
+        h.Z += 10.f;
+        return h;
+    }
+    return FVector{0.f, 0.f, 0.f};
+}
+
+static FVector GetBestBonePosVisible(ASTExtraPlayerCharacter* P, APlayerController* PC, const FVector& viewLoc);
+
+// Точка прицеливания: только видимая часть тела
+// HMOOD__TG@i_8_f
+static bool AimVisiblePoint(ASTExtraPlayerCharacter* player, ASTExtraPlayerController* controller, FVector* out) {
+    if (!player || !player->Mesh || !out) return false;
+    const FVector eye = AimEye(controller);
+    const int prefer = Settings::Aimbot::SilentAimSettings::Aimpositon;
+    if (AimVis::BestPoint(player, eye, prefer, out)) return true;
+    if (!AimVisibleCheck) {
+        const FVector f = GetBestBonePosVisible(player, controller, eye);
+        if (f.X || f.Y || f.Z) { *out = f; return true; }
+    }
+    return false;
+}
 
 // HMOOD__TG@i_8_f
 ASTExtraPlayerCharacter* GetTargetByCrossDist() {
@@ -914,9 +1249,17 @@ ASTExtraPlayerCharacter* GetTargetByCrossDist() {
         const float distance = player->GetDistanceTo(candidate) / 100.f;
         if (!std::isfinite(distance) || distance > SilentAimMaxDistance)
             continue;
-        if (Settings::isVisibilityCheck && !controller->LineOfSightTo(candidate, {0, 0, 0}, true))
-            continue;
-        const FVector point = ResolveAimPosition(candidate, controller);
+        const FVector eye = AimEye(controller);
+        FVector point{};
+        {
+            const int prefer = Settings::Aimbot::SilentAimSettings::Aimpositon;
+            if (!AimVis::BestPoint(candidate, eye, prefer, &point)) {
+                // всё тело за укрытием: либо цель не берём (по умолчанию),
+                // либо, если пользователь разрешил, берём кость напрямую
+                if (AimVisibleCheck && AimOnlyVisible) continue;
+                if (!AimVis::RawPoint(candidate, prefer, &point)) continue;
+            }
+        }
         if (!(point.X || point.Y || point.Z)) continue;
         float metric = distance * distance;
         if (!bulletTrack) {
@@ -1011,9 +1354,11 @@ static bool IsPartiallyVisible(APlayerController* PC, AActor* Other, const FVect
 
 // HMOOD__TG@i_8_f
 static bool IsVisiblePoint(APlayerController* PC, AActor* Target, const FVector& from, const FVector& to) {
-    if (!PC || !Target) return false;
-     
-    return PC->LineOfSightTo(Target, to, true);
+    if (!PC || !Target || !PC->PlayerCameraManager) return false;
+    FVector p = to;
+    // луч от точки на теле к камере: именно так проверяется видимость,
+    // а не "от кости к телу той же цели" (так всегда true)
+    return PC->LineOfSightTo(PC->PlayerCameraManager, p, true);
 }
 
 // HMOOD__TG@i_8_f
@@ -1043,17 +1388,6 @@ static FVector GetBestBonePosVisible(ASTExtraPlayerCharacter* P, APlayerControll
 }
 
  
-// HMOOD__TG@i_8_f
-static FVector ResolveAimPosition(ASTExtraPlayerCharacter* player, ASTExtraPlayerController* controller) {
-    if (!player || !player->Mesh) return FVector{0, 0, 0};
-    const char* bones[] = {"Head", "neck_01", "spine_03", "pelvis"};
-    const int target = Settings::Aimbot::SilentAimSettings::Aimpositon;
-    if (target >= 0 && target < 4) return player->GetBonePos(bones[target], {});
-    FVector view = g_LocalPlayer ? g_LocalPlayer->GetBonePos("Head", {}) : FVector{0, 0, 0};
-    view.Z += 10.f;
-    return GetBestBonePosVisible(player, controller, view);
-}
-
 // HMOOD__TG@i_8_f
 static ASTExtraVehicleBase* PickVehicleNearCrosshair(
     APlayerController* PC, const FVector& start, const FRotator& shotRot, float coneDeg, bool doVis)
@@ -1216,9 +1550,9 @@ if (Target && g_LocalPlayer) {
             FVector targetAimPos{};
 
             if (Target) {
-                FVector bonePos = ResolveAimPosition(Target, g_PlayerController);
-
-                if (!(bonePos.X || bonePos.Y || bonePos.Z))
+                FVector bonePos{};
+                // только видимая часть тела; если ничего не видно - выстрел не подменяем
+                if (!AimVisiblePoint(Target, g_PlayerController, &bonePos))
                     return orig_shoot_event(thiz, start, rot, weapon, unk1);
 
                 if (auto SW = thiz->ShootWeaponEntityComponent) {
@@ -1247,6 +1581,8 @@ if (Target && g_LocalPlayer) {
                 } else {
                     targetAimPos = bonePos;
                 }
+                // упреждение не должно уводить пулю за укрытие
+                targetAimPos = AimVis::ClampPrediction(bonePos, targetAimPos);
             }
             else if (VehicleChosen) {
                 targetAimPos = VehicleChosen->K2_GetActorLocation();
@@ -1661,6 +1997,9 @@ ASTExtraPlayerCharacter *localPlayer = 0;
     FShovelAntiCheat *ShovelAntiCheat = 0;
         glWidth = ScreenWidth;
         glHeight = ScreenHeight;
+        // бюджет трассировок аим-видимости на кадр
+        AimVis::BeginFrame((double)std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count(), 220);
         UCanvas *Canvas = HUD->Canvas;
         if (Canvas && IsLogin) {
 
@@ -1807,7 +2146,10 @@ triggerOk = IsAimTriggerActive(localPlayer);
 
 
 if (triggerOk && localPlayerController->PlayerCameraManager) {
-    FVector targetAimPos = ResolveAimPosition(Target, localPlayerController);
+    FVector targetAimPos{};
+    const bool aimPointOk = AimVisiblePoint(Target, localPlayerController, &targetAimPos);
+    const FVector aimBase = targetAimPos;
+    if (!aimPointOk) targetAimPos = Target->K2_GetActorLocation();
                                                                     auto WeaponManagerComponent = localPlayer->WeaponManagerComponent;
                                                                                     if (WeaponManagerComponent)
                                                                                     {
@@ -1837,7 +2179,13 @@ if (triggerOk && localPlayerController->PlayerCameraManager) {
                                                                                                         }
                                                                                                         
                                                                                  }
-                                                                                                    
+                                                                                                    // упреждение не должно уводить за укрытие
+if (!aimPointOk) {
+    localPlayer->AddControllerYawInput(0.f);
+    localPlayer->AddControllerPitchInput(0.f);
+} else {
+    targetAimPos = AimVis::ClampPrediction(aimBase, targetAimPos);
+
                                                 FVector fDir = UKismetMathLibrary::Subtract_VectorVector(
     targetAimPos,
     localPlayerController->PlayerCameraManager->CameraCache.POV.Location
@@ -1857,6 +2205,7 @@ auto clampDelta = [](float v, float step) -> float {
 };
 localPlayer->AddControllerYawInput(clampDelta(Yaptr.Yaw / smooth, maxStep));
 localPlayer->AddControllerPitchInput(clampDelta(Yaptr.Pitch / smooth, maxStep));
+}
 
                                                                                     
                                                                                 }
