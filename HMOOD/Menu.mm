@@ -1422,15 +1422,72 @@ namespace CyberMenu {
 // HMOOD__TG@i_8_f
 
 
+    // --- Мост к bypass-API -------------------------------------------------
+    // Раньше Menu.mm звал MirStarLuaSkinsRunBypass()/BypassState() напрямую.
+    // Если в проекте оставался СТАРЫЙ MirStarLuaSkins.h (или .mm), сборка
+    // падала на объявлении — а собранный ранее .deb продолжал ставиться, и
+    // выглядело это как «файл заменил, а в меню ничего не поменялось».
+    // Теперь символы ищутся только в рантайме (dlsym), прямых ссылок нет:
+    // Menu.mm собирается и линкуется с ЛЮБОЙ версией MirStarLuaSkins.h/.mm.
+    // Кнопка рисуется в любом случае.
+    struct BypassApi {
+        bool (*run)() = nullptr;
+        int (*state)() = nullptr;
+        bool (*stats)(int *, int *, int *, int *, int *, const char **) = nullptr;
+        bool direct = false;
+        bool ready() const { return run != nullptr; }
+    };
+
+    static void resolveBypassApi(BypassApi &api) {
+        // ВАЖНО: никаких прямых вызовов MirStarLuaSkinsRunBypass() и т.п.
+        // Если в проекте остался старый MirStarLuaSkins.mm (без этих функций),
+        // прямая ссылка валит линковку — сборка падает, ставится прежний .deb,
+        // и выглядит это как «файл заменил, а в меню ничего не поменялось».
+        // Поэтому символы ищем только в рантайме: Menu.mm самодостаточен.
+        api.run = (bool (*)())dlsym(RTLD_DEFAULT, "MirStarLuaSkinsRunBypass");
+        api.state = (int (*)())dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassState");
+        api.stats = (bool (*)(int *, int *, int *, int *, int *, const char **))
+            dlsym(RTLD_DEFAULT, "MirStarLuaSkinsGetBypassStats");
+#ifdef RTLD_SELF
+        if (!api.run)
+            api.run = (bool (*)())dlsym(RTLD_SELF, "MirStarLuaSkinsRunBypass");
+        if (!api.state)
+            api.state = (int (*)())dlsym(RTLD_SELF, "MirStarLuaSkinsBypassState");
+        if (!api.stats)
+            api.stats = (bool (*)(int *, int *, int *, int *, int *, const char **))
+                dlsym(RTLD_SELF, "MirStarLuaSkinsGetBypassStats");
+#endif
+        api.direct = false;
+    }
+
+    static BypassApi &bypassApi() {
+        static BypassApi api;
+        static bool first = true;
+        if (first) {
+            first = false;
+            resolveBypassApi(api);
+        } else if (!api.ready()) {
+            // .mm мог догрузиться позже — пробуем ещё раз максимум раз в секунду.
+            static double lastTry = 0.0;
+            const double now = ImGui::GetTime();
+            if (now - lastTry > 1.0) {
+                lastTry = now;
+                resolveBypassApi(api);
+            }
+        }
+        return api;
+    }
+
     // Кнопка запуска bypass в шапке меню. Нужна потому, что вкладка Memory
     // (где кнопка лежала раньше) в SAFE MODE вообще не показывается — меню
     // стартует с fullHackMode = false, и до неё нельзя было добраться.
     static void bypassHeader(const Canvas& c) {
-        const int state = MirStarLuaSkinsBypassState();
+        BypassApi &api = bypassApi();
+        const int state = api.state ? api.state() : 0;
         int applied = 0, failed = 0, modules = 0, tables = 0, runs = 0;
         const char* err = nullptr;
-        const bool have = MirStarLuaSkinsGetBypassStats(&applied, &failed, &modules,
-                                                        &tables, &runs, &err);
+        const bool have = api.stats ? api.stats(&applied, &failed, &modules,
+                                               &tables, &runs, &err) : false;
         static char label[96];
         static char tip[384];
         ImU32 accent = IM_COL32(120, 124, 132, 255);
@@ -1466,7 +1523,73 @@ namespace CyberMenu {
             c.dl->AddRect(c.p(x, y), c.p(x + w, y + h), accent, 5.f * c.scale, 0, 1.6f * c.scale);
         c.text(x + 14.f, y + 6.f, label, 17.f, White, w - 26.f);
         if (clicked)
-            notifyFeature("LuaSkins BYPASS", Wand, MirStarLuaSkinsRunBypass());
+            notifyFeature("LuaSkins BYPASS", Wand, api.run ? api.run() : false);
+    }
+
+    // ---- Плавающая кнопка bypass ---------------------------------------
+    // Рисуется отдельным окном поверх меню: не зависит от вкладки, от SAFE
+    // MODE, от обрезки контента и от раскладки страницы. Если этой кнопки не
+    // видно — значит собрался не этот Menu.mm (см. штамп сборки внизу).
+    static void bypassOverlay() {
+        BypassApi &api = bypassApi();
+        const int state = api.state ? api.state() : 0;
+        int applied = 0, failed = 0, modules = 0, tables = 0, runs = 0;
+        const char* err = nullptr;
+        const bool have = api.stats ? api.stats(&applied, &failed, &modules,
+                                               &tables, &runs, &err) : false;
+        static char label[96];
+        static char line[192];
+        ImU32 accent = IM_COL32(120, 124, 132, 255);
+        if (!api.ready()) {
+            snprintf(label, sizeof(label), "BYPASS: NO API");
+            accent = IM_COL32(255, 70, 70, 255);
+            snprintf(line, sizeof(line), "MirStarLuaSkins.mm is not linked");
+        } else if (state == 1) {
+            accent = (have && failed > 0) ? IM_COL32(255, 200, 70, 255) : IM_COL32(70, 220, 120, 255);
+            if (have && applied > 0)
+                snprintf(label, sizeof(label), "BYPASS ON  %d PATCHES", applied);
+            else
+                snprintf(label, sizeof(label), "BYPASS APPLIED");
+            snprintf(line, sizeof(line), "applied %d / failed %d / modules %d / runs %d",
+                     applied, failed, modules, runs);
+        } else if (state == 2) {
+            snprintf(label, sizeof(label), "BYPASS FAILED  TAP TO RETRY");
+            accent = IM_COL32(255, 70, 70, 255);
+            snprintf(line, sizeof(line), "%s", err ? err : "run error, see log");
+        } else if (state == 3) {
+            snprintf(label, sizeof(label), "BYPASS: WAIT FOR LOBBY");
+            accent = IM_COL32(255, 200, 70, 255);
+            snprintf(line, sizeof(line), "open lobby first, then tap");
+        } else {
+            snprintf(label, sizeof(label), "RUN BYPASS");
+            snprintf(line, sizeof(line), "not run yet");
+        }
+        const ImVec4 bg(.02f, .03f, .05f, .92f);
+        const ImVec4 edge(((accent >> IM_COL32_R_SHIFT) & 0xFF) / 255.f,
+                          ((accent >> IM_COL32_G_SHIFT) & 0xFF) / 255.f,
+                          ((accent >> IM_COL32_B_SHIFT) & 0xFF) / 255.f, 1.f);
+        ImGui::SetNextWindowPos(ImVec2(12.f, 12.f), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(.92f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
+        ImGui::PushStyleColor(ImGuiCol_Border, edge);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.f, 8.f));
+        if (ImGui::Begin("##luaskins_bypass_overlay", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoFocusOnAppearing)) {
+            ImGui::TextColored(edge, "LuaSkins BYPASS");
+            ImGui::Spacing();
+            if (ImGui::Button(label, ImVec2(258.f, 44.f)))
+                notifyFeature("LuaSkins BYPASS", Wand, api.run ? api.run() : false);
+            ImGui::Spacing();
+            ImGui::TextDisabled("%s", line);
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
     }
 
     static void frame(const Canvas& c, int& page) {
@@ -1510,6 +1633,9 @@ namespace CyberMenu {
         c.text(43, 178, pageTitles[ImClamp(page, 0, 4)], 21.f, White, 300.f);
         bypassHeader(c);
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
+        // Штамп сборки: если его не видно внизу меню — значит собрался другой
+        // Menu.mm (старый .o / другой путь / упавшая сборка), а не этот файл.
+        c.text(699, 662, "BUILD 12-11 BYPASS-V4", 11.5f, IM_COL32(140, 140, 140, 255), 300.f);
     }
 
     static bool closeButton(const Canvas& c) {
@@ -2248,34 +2374,42 @@ namespace CyberMenu {
         }
 
         // Ручной запуск самого bypass-кода (без перезапуска игры).
-        // Показывает текущее состояние: не запускали / применён / ошибка / нет Lua,
-        // а после прогона — сколько патчей реально легло.
+        // Кнопка стоит отдельной строкой сразу под RISKBAN и не зависит от
+        // версии MirStarLuaSkins.h — API берётся из рантайма.
         {
-            const int bypassState = MirStarLuaSkinsBypassState();
+            BypassApi &api = bypassApi();
+            const int bypassState = api.state ? api.state() : 0;
             int nApplied = 0, nFailed = 0, nModules = 0, nTables = 0, nRuns = 0;
             const char* firstErr = nullptr;
-            const bool haveStats = MirStarLuaSkinsGetBypassStats(&nApplied, &nFailed, &nModules,
-                                                                &nTables, &nRuns, &firstErr);
-            panel(c, 287.f, 520.f, 279.f, 36.f);
-            icon(c, Wand, 291.f, 526.f, 23,
-                 bypassState == 1 ? (nFailed > 0 ? IM_COL32(255, 200, 70, 255)
-                                                 : IM_COL32(70, 220, 120, 255))
-                                  : bypassState == 2 ? IM_COL32(255, 70, 70, 255)
-                                                     : Red);
-            static char bypassLabel[64];
-            if (bypassState == 1) {
+            const bool haveStats = api.stats ? api.stats(&nApplied, &nFailed, &nModules,
+                                                        &nTables, &nRuns, &firstErr) : false;
+            ImU32 accent = IM_COL32(120, 124, 132, 255);
+            static char bypassLabel[96];
+            if (!api.ready()) {
+                snprintf(bypassLabel, sizeof(bypassLabel), "API NOT LOADED");
+                accent = IM_COL32(255, 70, 70, 255);
+            } else if (bypassState == 1) {
+                accent = (haveStats && nFailed > 0) ? IM_COL32(255, 200, 70, 255)
+                                                    : IM_COL32(70, 220, 120, 255);
                 if (haveStats && nApplied > 0)
-                    snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: %d PATCHES", nApplied);
+                    snprintf(bypassLabel, sizeof(bypassLabel), "TAP TO RE-RUN  %d PATCHES", nApplied);
                 else
-                    snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: APPLIED");
+                    snprintf(bypassLabel, sizeof(bypassLabel), "APPLIED  TAP TO RE-RUN");
             } else if (bypassState == 2) {
-                snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: FAILED");
+                snprintf(bypassLabel, sizeof(bypassLabel), "FAILED  TAP TO RETRY");
+                accent = IM_COL32(255, 70, 70, 255);
             } else if (bypassState == 3) {
-                snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: NO LUA");
+                snprintf(bypassLabel, sizeof(bypassLabel), "WAIT FOR LOBBY");
+                accent = IM_COL32(255, 200, 70, 255);
             } else {
-                snprintf(bypassLabel, sizeof(bypassLabel), "LuaSkins BYPASS");
+                snprintf(bypassLabel, sizeof(bypassLabel), "TAP TO RUN BYPASS");
             }
-            c.text(324.f, 526.f, bypassLabel, 21, White, 200.f);
+
+            panel(c, 287.f, 516.f, 315.f, 48.f, accent);
+            c.rect(288.5f, 518.5f, 3.5f, 43.f, accent, 1);
+            icon(c, Wand, 297.f, 528.f, 24, accent);
+            c.text(331.f, 519.f, "LuaSkins BYPASS", 15.f, White, 260.f);
+            c.text(331.f, 537.f, bypassLabel, 17.f, accent, 260.f);
 
             static char bypassTip[320];
             if (haveStats)
@@ -2286,8 +2420,8 @@ namespace CyberMenu {
             else
                 snprintf(bypassTip, sizeof(bypassTip),
                          "Run the built-in bypass Lua now · not run yet");
-            if (hit(c, "##memory_bypass_run", 287.f, 520.f, 279.f, 36.f, true, bypassTip))
-                notifyFeature("LuaSkins BYPASS", Wand, MirStarLuaSkinsRunBypass());
+            if (hit(c, "##memory_bypass_run", 287.f, 516.f, 315.f, 48.f, true, bypassTip))
+                notifyFeature("LuaSkins BYPASS", Wand, api.run ? api.run() : false);
         }
         
         if (WideView) {
@@ -2581,4 +2715,7 @@ void RenderMenu() {
     ImGui::SetNextWindowSize(winSz, ImGuiCond_FirstUseEver);
     ImGui::GetStyle().WindowRounding = 3.5;
     CyberMenu::render();
+    // Кнопка bypass живёт отдельным окном поверх меню — видна на любой вкладке.
+    if (MenDeal)
+        CyberMenu::bypassOverlay();
 }
