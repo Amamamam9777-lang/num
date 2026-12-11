@@ -1422,6 +1422,53 @@ namespace CyberMenu {
 // HMOOD__TG@i_8_f
 
 
+    // Кнопка запуска bypass в шапке меню. Нужна потому, что вкладка Memory
+    // (где кнопка лежала раньше) в SAFE MODE вообще не показывается — меню
+    // стартует с fullHackMode = false, и до неё нельзя было добраться.
+    static void bypassHeader(const Canvas& c) {
+        const int state = MirStarLuaSkinsBypassState();
+        int applied = 0, failed = 0, modules = 0, tables = 0, runs = 0;
+        const char* err = nullptr;
+        const bool have = MirStarLuaSkinsGetBypassStats(&applied, &failed, &modules,
+                                                        &tables, &runs, &err);
+        static char label[96];
+        static char tip[384];
+        ImU32 accent = IM_COL32(120, 124, 132, 255);
+        if (state == 1) {
+            if (have && applied > 0)
+                snprintf(label, sizeof(label), "BYPASS ON - %d PATCHES", applied);
+            else
+                snprintf(label, sizeof(label), "BYPASS: APPLIED");
+            accent = (have && failed > 0) ? IM_COL32(255, 200, 70, 255) : IM_COL32(70, 220, 120, 255);
+        } else if (state == 2) {
+            snprintf(label, sizeof(label), "BYPASS: FAILED - TAP TO RETRY");
+            accent = IM_COL32(255, 70, 70, 255);
+        } else if (state == 3) {
+            snprintf(label, sizeof(label), "BYPASS: WAIT FOR LOBBY");
+            accent = IM_COL32(255, 200, 70, 255);
+        } else {
+            snprintf(label, sizeof(label), "BYPASS OFF - TAP TO RUN");
+        }
+        if (have)
+            snprintf(tip, sizeof(tip),
+                     "LuaSkins bypass: applied %d, failed %d, modules %d, tables %d, runs %d%s%s",
+                     applied, failed, modules, tables, runs,
+                     err ? ", err: " : "", err ? err : "");
+        else
+            snprintf(tip, sizeof(tip), "Run the built-in bypass Lua now");
+
+        const float x = 652.f, y = 171.f, w = 320.f, h = 31.f;
+        const bool clicked = hit(c, "##hdr_bypass_run", x, y, w, h, true, tip);
+        const bool hovered = ImGui::IsItemHovered();
+        panel(c, x, y, w, h, accent);
+        c.rect(x + 1.5f, y + 2.f, 3.5f, h - 4.f, accent, 1);
+        if (hovered)
+            c.dl->AddRect(c.p(x, y), c.p(x + w, y + h), accent, 5.f * c.scale, 0, 1.6f * c.scale);
+        c.text(x + 14.f, y + 6.f, label, 17.f, White, w - 26.f);
+        if (clicked)
+            notifyFeature("LuaSkins BYPASS", Wand, MirStarLuaSkinsRunBypass());
+    }
+
     static void frame(const Canvas& c, int& page) {
         // WOLF 2026 monochrome reference: centered wolf mark, horizontal navigation,
         // and a single large outlined content surface.
@@ -1461,6 +1508,7 @@ namespace CyberMenu {
         c.dl->AddRect(c.p(20, 166), c.p(1004, 660), IM_COL32(255, 255, 255, 255),
                       17.f * c.scale, 0, 2.1f * c.scale);
         c.text(43, 178, pageTitles[ImClamp(page, 0, 4)], 21.f, White, 300.f);
+        bypassHeader(c);
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
     }
 
