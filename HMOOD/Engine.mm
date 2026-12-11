@@ -422,7 +422,7 @@ kaddr getRealOffset(kaddr offset){
 long obbbbl() {  
     NSDictionary *infoDictionary = [[NSBundle mainBundle] infoDictionary];
     NSString *BundID = [infoDictionary objectForKey:@"CFBundleIdentifier"];
-  if([BundID containsString:@"com.tencent.ig"]){
+  if([BundID containsString:@"ig"]){
       return getRealOffset(0x10AEEA7E8);  
   }
   if([BundID containsString:@"kr"]){
@@ -431,7 +431,7 @@ long obbbbl() {
   if([BundID containsString:@"rekoo"]){
       return getRealOffset(0x10AF7CE68);  
   }
-  if([BundID containsString:@"vn.vng.pubgmobile"]){  
+  if([BundID containsString:@"vng"]){  
       return getRealOffset(0x10AAAC2E8);
   }
   if([BundID containsString:@"imobile"]){
@@ -519,7 +519,7 @@ NSDictionary *infoDictionary = [[NSBundle mainBundle] infoDictionary];
 NSString *BundID = [infoDictionary objectForKey:@"CFBundleIdentifier"];
 
 uintptr_t decryptOffset = 0;
-if([BundID containsString:@"com.tencent.ig"]){
+if([BundID containsString:@"ig"]){
     decryptOffset = 0x106800304; 
 } else if([BundID containsString:@"vn.vng.pubgmobile"] || [BundID containsString:@"vn"]){
     decryptOffset = 0x1065AA240; 
