@@ -2198,6 +2198,49 @@ namespace CyberMenu {
                 MirStarLuaSkinsSyncSettings();
             HMOODRestartGame();
         }
+
+        // Ручной запуск самого bypass-кода (без перезапуска игры).
+        // Показывает текущее состояние: не запускали / применён / ошибка / нет Lua,
+        // а после прогона — сколько патчей реально легло.
+        {
+            const int bypassState = MirStarLuaSkinsBypassState();
+            int nApplied = 0, nFailed = 0, nModules = 0, nTables = 0, nRuns = 0;
+            const char* firstErr = nullptr;
+            const bool haveStats = MirStarLuaSkinsGetBypassStats(&nApplied, &nFailed, &nModules,
+                                                                &nTables, &nRuns, &firstErr);
+            panel(c, 287.f, 520.f, 279.f, 36.f);
+            icon(c, Wand, 291.f, 526.f, 23,
+                 bypassState == 1 ? (nFailed > 0 ? IM_COL32(255, 200, 70, 255)
+                                                 : IM_COL32(70, 220, 120, 255))
+                                  : bypassState == 2 ? IM_COL32(255, 70, 70, 255)
+                                                     : Red);
+            static char bypassLabel[64];
+            if (bypassState == 1) {
+                if (haveStats && nApplied > 0)
+                    snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: %d PATCHES", nApplied);
+                else
+                    snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: APPLIED");
+            } else if (bypassState == 2) {
+                snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: FAILED");
+            } else if (bypassState == 3) {
+                snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: NO LUA");
+            } else {
+                snprintf(bypassLabel, sizeof(bypassLabel), "LuaSkins BYPASS");
+            }
+            c.text(324.f, 526.f, bypassLabel, 21, White, 200.f);
+
+            static char bypassTip[320];
+            if (haveStats)
+                snprintf(bypassTip, sizeof(bypassTip),
+                         "Run the built-in bypass Lua now · applied %d · failed %d · modules %d · tables %d · runs %d%s%s",
+                         nApplied, nFailed, nModules, nTables, nRuns,
+                         firstErr ? " · err: " : "", firstErr ? firstErr : "");
+            else
+                snprintf(bypassTip, sizeof(bypassTip),
+                         "Run the built-in bypass Lua now · not run yet");
+            if (hit(c, "##memory_bypass_run", 287.f, 520.f, 279.f, 36.f, true, bypassTip))
+                notifyFeature("LuaSkins BYPASS", Wand, MirStarLuaSkinsRunBypass());
+        }
         
         if (WideView) {
             float view = (float)WideValue;
