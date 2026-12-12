@@ -2057,7 +2057,7 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
 {
                     
                         g_LocalPlayer = localPlayer;
-                            g_LocalPlayerController = localPlayerController;
+                            g_PlayerController = localPlayerController;
 
                             // --- SkinHack: скины + (раздел меню SkinHack)
                             SkinHackTick((void *)localPlayer, (void *)localPlayerController);
@@ -2089,7 +2089,7 @@ if (localPlayer->MoveAntiCheatComponent) {
     localPlayer->MoveAntiCheatComponent->MinMoveAntiCheatCheckIntervel2 = 0;
 }
 if (localPlayer->DecalComponent) {
-    localPlayer->DecalComponent->bShouldUpdateOverlaps = false;
+    localPlayer->DecalComponent->bShouldUpdateOverLaps = false;
     localPlayer->DecalComponent->bBoundsChangeTriggersStreamingDataRebuild = false;
     localPlayer->DecalComponent->bUseAttachParentBound = false;
     localPlayer->DecalComponent->AntiCheatRandValue0 = 0;
@@ -2509,10 +2509,10 @@ if (枪械变大) {
  }
 
                             int totalEnemies = 0, totalBots = 0;
-                            std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
-                            GetAllActors(PlayerCharacter);
-                            for (auto actor = PlayerCharacter.begin();
-                                 actor != PlayerCharacter.end(); actor++) {
+                            std::vector<ASTExtraPlayerCharacter *> PlayerCharacter2;
+                            GetAllActors(PlayerCharacter2);
+                            for (auto actor = PlayerCharacter2.begin();
+                                 actor != PlayerCharacter2.end(); actor++) {
                                 auto Player = *actor;
 
                                 if (Player->PlayerKey == localPlayer->PlayerKey)
@@ -2700,7 +2700,7 @@ Pos.Y = (RadarY * 13);
 }
 
 
-            }}
+            }
     g_LocalPlayer = localPlayer;
     g_PlayerController = localPlayerController;
     g_LocalController = localPlayerController;
