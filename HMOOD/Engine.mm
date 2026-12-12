@@ -151,7 +151,30 @@ static auto noww = std::chrono::high_resolution_clock::now();
 namespace Settings
 {
     int Tab = 0;
+
+    // ------------------------------------------------------------------
+    // Aimbot option storage lives here (single definition for the whole
+    // tweak). Do NOT declare these in Engine_2.h as well - one definition
+    // only, externs are in Menu.mm / Esp.mm.
+    // ------------------------------------------------------------------
+    namespace Aimbot
+    {
+        namespace Options
+        {
+            bool AimKnocked = false;
+            bool Highprecisiontracking = false;
+            int  Aimpositon = 0;
+            bool Prediction = true;
+            bool EnableFov = true;
+            bool BypassFOVLimit = false;
+            bool AimingLine = false;
+            float MaxStepDeg = 2.0f;
+            int  LegitTrackSwitchrate = 6;
+        }
+    }
 }
+
+float AimMaxDistance = 355.f;
 
 namespace Variables {
     int ActiveTab = 1;
