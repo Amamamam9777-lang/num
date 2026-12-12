@@ -2045,6 +2045,7 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
                     for (auto actor = PlayerCharacter.begin();
                          actor != PlayerCharacter.end(); actor++) {
                         auto Actor = *actor;
+                        if (!Actor || isObjectInvalid(Actor)) continue;
 
                         if (Actor->PlayerKey ==
                             ((ASTExtraPlayerController *) localPlayerController)->PlayerKey) {
@@ -2054,7 +2055,7 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
                     }
 
 
-{
+if (localPlayer && !isObjectInvalid(localPlayer)) {
                     
                         g_LocalPlayer = localPlayer;
                             g_PlayerController = localPlayerController;
@@ -2132,14 +2133,14 @@ if(g_LocalPlayer){
                 {
                                      
                                                             if (localPlayer->bIsGunADS){
-                                localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
+                                if (localPlayer->MeshContainer) localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
                             }else{
                                 if (!localPlayer->bIsWeaponFiring){
-                                    localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
+                                    if (localPlayer->MeshContainer) localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
                                 }else{
                             if (isSpinning) {
                                 if (localPlayer->bIsWeaponFiring){
-                            localPlayer->MeshContainer->RelativeRotation = { 0,DanceValue ,0 };
+                            if (localPlayer->MeshContainer) localPlayer->MeshContainer->RelativeRotation = { 0,DanceValue ,0 };
                               DanceValue += DancerValue;
                              if (DanceValue >= 360.0f)
                               DanceValue = 0.0f;
@@ -2149,12 +2150,12 @@ if(g_LocalPlayer){
 } 
 
 
-if(下雨){
+if(下雨 && g_LocalPlayer && g_LocalPlayer->STPlayerController){
 g_LocalPlayer->STPlayerController->SetIsRainy(true);
 
                                                     }
 
-if (下雪特效){
+if (下雪特效 && g_LocalPlayer && g_LocalPlayer->STPlayerController){
 
                                                         g_LocalPlayer->STPlayerController->SetIsSnowy(true);
 
@@ -2162,7 +2163,7 @@ if (下雪特效){
 
             
  
-if (人物自杀 && IsLogin){
+if (人物自杀 && IsLogin && g_LocalPlayer && g_LocalPlayer->STPlayerController){
                                                         g_LocalPlayer->STPlayerController->RPC_GiveUpGame(); 
                                                     }
 if(重置游客){
@@ -2175,8 +2176,8 @@ ResetGuestAccount();
 
 
 if (人物变大) {
-USceneComponent* MeshContainer = g_LocalPlayer->MeshContainer;
-MeshContainer->SetWorldScale3D({巨人, 巨人, 巨人});
+USceneComponent* MeshContainer = g_LocalPlayer ? g_LocalPlayer->MeshContainer : 0;
+if (MeshContainer) MeshContainer->SetWorldScale3D({巨人, 巨人, 巨人});
 }
 
 
