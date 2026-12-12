@@ -33,6 +33,43 @@ extern ASTExtraPlayerController *g_PlayerController;
 #define SKINHACK_DEADBOX_OFFSET 0x668
 #endif
 
+static NSString *SHFlagPath() {
+    NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    if (dirs.count == 0) return nil;
+    return [[dirs objectAtIndex:0] stringByAppendingPathComponent:@"sh_enabled.flag"];
+}
+
+bool SkinHackSavedEnabled() {
+    NSString *p = SHFlagPath();
+    if (!p) return false;
+    return [[NSFileManager defaultManager] fileExistsAtPath:p];
+}
+
+void SkinHackPersistEnabled(bool on) {
+    NSString *p = SHFlagPath();
+    if (!p) return;
+    if (on) {
+        [[NSData data] writeToFile:p atomically:YES];
+    } else {
+        [[NSFileManager defaultManager] removeItemAtPath:p error:nil];
+    }
+}
+
+static bool gCrashPending = false;
+static std::chrono::steady_clock::time_point gCrashAt;
+
+void SkinHackScheduleCrash() {
+    gCrashPending = true;
+    gCrashAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
+}
+
+bool SkinHackCrashDue() {
+    if (!gCrashPending) return false;
+    if (std::chrono::steady_clock::now() < gCrashAt) return false;
+    gCrashPending = false;
+    return true;
+}
+
 bool SkinHackEnabled = false;
 SkinHackConfig SHCfg;
 
@@ -3937,7 +3974,11 @@ void SkinHackSaveSettings(void) {
 // ---------------------------------------------------------------- тик
 void SkinHackTick(void *localPlayerPtr, void *localPlayerControllerPtr) {
     static bool loaded = false;
-    if (!loaded) { loaded = true; SkinHackLoadSettings(); }
+    if (!loaded) {
+        loaded = true;
+        SkinHackLoadSettings();
+        if (SkinHackSavedEnabled()) SkinHackEnabled = true;
+    }
     if (!SkinHackEnabled) return;
     auto *localPlayer = (ASTExtraPlayerCharacter *)localPlayerPtr;
     auto *localPlayerController = (ASTExtraPlayerController *)localPlayerControllerPtr;

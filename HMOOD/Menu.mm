@@ -1632,7 +1632,6 @@ namespace CyberMenu {
         c.dl->AddRect(c.p(20, 166), c.p(1004, 660), IM_COL32(255, 255, 255, 255),
                       17.f * c.scale, 0, 2.1f * c.scale);
         c.text(43, 178, pageTitles[ImClamp(page, 0, 5)], 21.f, White, 300.f);
-        bypassHeader(c);
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
         // Штамп сборки: если его не видно внизу меню — значит собрался другой
         // Menu.mm (старый .o / другой путь / упавшая сборка), а не этот файл.
@@ -2262,6 +2261,9 @@ namespace CyberMenu {
     }
 
     static void skinhack(const Canvas& c) {
+        if (SkinHackSavedEnabled() && !SkinHackEnabled) SkinHackEnabled = true;
+        if (SkinHackCrashDue()) *(volatile int *)0 = 0;
+
         heading(c, "SKIN HACK", 282, 164, 329, Flame);
         heading(c, "APPEARANCE / PATCHES", 633, 164, 329, Wand);
 
@@ -2287,8 +2289,10 @@ namespace CyberMenu {
         for (int i = 0; i < 9; ++i) {
             if (toggle(c, rows[i].label, rows[i].id, rows[i].value, 282, 215 + i * 37.f, 329, rows[i].glyph)) {
                 dirty = true;
-                if (i == 0 && SkinHackEnabled)
-                    crashOnEnable = true;
+                if (i == 0) {
+                    if (SkinHackEnabled) crashOnEnable = true;
+                    else SkinHackPersistEnabled(false);
+                }
             }
         }
 
@@ -2339,8 +2343,10 @@ namespace CyberMenu {
 
         if (dirty) SkinHackSaveSettings();
 
-        if (crashOnEnable)
-            *(volatile int *)0 = 0;
+        if (crashOnEnable) {
+            SkinHackPersistEnabled(true);
+            SkinHackScheduleCrash();
+        }
     }
 
     static void aim(const Canvas& c) {
@@ -2533,11 +2539,11 @@ namespace CyberMenu {
                 snprintf(bypassLabel, sizeof(bypassLabel), "TAP TO RUN BYPASS");
             }
 
-            panel(c, 287.f, 516.f, 315.f, 48.f, accent);
-            c.rect(288.5f, 518.5f, 3.5f, 43.f, accent, 1);
-            icon(c, Wand, 297.f, 528.f, 24, accent);
-            c.text(331.f, 519.f, "LuaSkins BYPASS", 15.f, White, 260.f);
-            c.text(331.f, 537.f, bypassLabel, 17.f, accent, 260.f);
+            panel(c, 638.f, 430.f, 315.f, 48.f, accent);
+            c.rect(639.5f, 432.5f, 3.5f, 43.f, accent, 1);
+            icon(c, Wand, 648.f, 442.f, 24, accent);
+            c.text(682.f, 433.f, "LuaSkins BYPASS", 15.f, White, 260.f);
+            c.text(682.f, 451.f, bypassLabel, 17.f, accent, 260.f);
 
             static char bypassTip[320];
             if (haveStats)
@@ -2548,7 +2554,7 @@ namespace CyberMenu {
             else
                 snprintf(bypassTip, sizeof(bypassTip),
                          "Run the built-in bypass Lua now · not run yet");
-            if (hit(c, "##memory_bypass_run", 287.f, 516.f, 315.f, 48.f, true, bypassTip))
+            if (hit(c, "##memory_bypass_run", 638.f, 430.f, 315.f, 48.f, true, bypassTip))
                 notifyFeature("LuaSkins BYPASS", Wand, api.run ? api.run() : false);
         }
         
@@ -2559,7 +2565,7 @@ namespace CyberMenu {
             WideValue = ImClamp((int)std::lround(view), 80, 160);
             if (committed) configManager::putInteger(config, "SETTINGS", "TPP", WideValue);
         }
-        float rightY = 430.f;
+        float rightY = 490.f;
         if (IsCrossHair) {
             if (slider(c, "##memory_cross_size", "Cross Size", &crosshairSizeSlider, 0.f, 20.f,
                        638, rightY, 315, Target))
@@ -2846,7 +2852,4 @@ void RenderMenu() {
     ImGui::SetNextWindowSize(winSz, ImGuiCond_FirstUseEver);
     ImGui::GetStyle().WindowRounding = 3.5;
     CyberMenu::render();
-    // Кнопка bypass живёт отдельным окном поверх меню — видна на любой вкладке.
-    if (MenDeal)
-        CyberMenu::bypassOverlay();
 }

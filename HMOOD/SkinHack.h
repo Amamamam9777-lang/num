@@ -258,6 +258,10 @@ int  SkinHackTargetVariants(int target);   // сколько вариантов 
 int  SkinHackTargetGet(int target);
 void SkinHackTargetSet(int target, int value);
 
+bool SkinHackSavedEnabled();
+void SkinHackPersistEnabled(bool on);
+void SkinHackScheduleCrash();
+bool SkinHackCrashDue();
 void SkinHackLoadSettings(void);
 void SkinHackSaveSettings(void);
 void SkinHackResetApplyState(void);
