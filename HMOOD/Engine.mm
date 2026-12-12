@@ -2709,7 +2709,7 @@ Pos.Y = (RadarY * 13);
         UpdateAutoFire(localPlayer, localPlayerController);
         CaptureWorldEsp(localPlayer, localPlayerController);
     }
-
+}
 
  
     
