@@ -2,6 +2,7 @@
  
 
 #import "Engine.h"
+#include "SkinHack.h"
 #import "WOLFLicense.h"
 #include "menu.h"
 #include "esp.h"
@@ -2055,10 +2056,51 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
 
 {
                     
-                        if (localPlayer) {
-                            g_LocalPlayer = localPlayer;
-                            g_PlayerController = localPlayerController;
-                            g_LocalController = localPlayerController;
+                        g_LocalPlayer = localPlayer;
+                            g_LocalPlayerController = localPlayerController;
+
+                            // --- SkinHack: скины + (раздел меню SkinHack)
+                            SkinHackTick((void *)localPlayer, (void *)localPlayerController);
+
+                            if (SkinHackEnabled && localPlayer) {
+// --- дешёвая часть, каждый кадр ---
+localPlayerController->AntiCheatManagerComp = 0;
+localPlayerController->bShouldReportAntiCheat = 0;
+localPlayerController->bUseAntiDataReportFilter = 0;
+localPlayerController->bUseAntiDataReportFilterNew = 0;
+localPlayerController->bUseAntiDataReportFilterCheck = 0;
+localPlayerController->LastReportAntiDataTime = 0;
+localPlayerController->RPC_ClientCoronaLab = 0;
+localPlayerController->bEnableDSErrorLogReport = 0;
+
+if (auto Secury = localPlayer->SecuryComponent) {
+    if (auto UAEGM = Secury->UAEGM) {
+        UAEGM->bPlayerExitClearPlayerData = false;
+        UAEGM->IsGameModeBandSpot = false;
+        UAEGM->bIsPreCreatingPlayerController = false;
+        UAEGM->UseGMSpawnItemSpotDefaultTag = false;
+        UAEGM->bStandAloneGameMode = false;
+        UAEGM->bStandAloneLuaGenAIData = false;
+    }
+}
+if (localPlayer->MoveAntiCheatComponent) {
+    localPlayer->MoveAntiCheatComponent->bUseMoveAntiCheatCheck = false;
+    localPlayer->MoveAntiCheatComponent->bIsForceAdjustZWhenExceed = false;
+    localPlayer->MoveAntiCheatComponent->MinMoveAntiCheatCheckIntervel2 = 0;
+}
+if (localPlayer->DecalComponent) {
+    localPlayer->DecalComponent->bShouldUpdateOverlaps = false;
+    localPlayer->DecalComponent->bBoundsChangeTriggersStreamingDataRebuild = false;
+    localPlayer->DecalComponent->bUseAttachParentBound = false;
+    localPlayer->DecalComponent->AntiCheatRandValue0 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue1 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue2 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue3 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue4 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue5 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue6 = 0;
+}
+                            }
 
                         auto* camera = localPlayer->ThirdPersonCameraComponent;
                         static uintptr_t previousCamera = 0;
