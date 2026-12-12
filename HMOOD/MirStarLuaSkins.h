@@ -44,8 +44,6 @@ void MirStarLuaSkinsSetFrameBusy(bool busy);
 void MirStarLuaSkinsSetInMatch(bool inMatch);
 const char *MirStarLuaSkinsStatusText(void);
 
-#define MIRSTAR_BYPASS_API 1
-
 // Ручной запуск anti-cheat bypass (кнопка в Memory).
 // Возвращает true, если чанк был отдан в Lua-машину игры.
 bool MirStarLuaSkinsRunBypass(void);
