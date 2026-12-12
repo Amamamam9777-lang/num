@@ -35,19 +35,18 @@ extern float strokeIntensity;
 extern ImColor bgColor;
 extern float Cross;
 extern bool textBorder;
-extern bool Enable;
 extern int IsStyle;
 extern ImU32 COLOR_Distance;
 
 namespace imgui {
     extern bool ESP,HideBot,Health,Line,Name,TeamID,Distance,EnemyCount,Boxes;
-    extern bool Weapon,Bone,GameInfo,Alert360,EnemyAiming;
+    extern bool Bone,GameInfo,Alert360,EnemyAiming;
     extern bool Items,Lootbox,Vehicle;
 }
 namespace Settings {
     namespace Aimbot {
         extern bool Tick;
-        namespace SilentAimSettings {
+        namespace Options {
             extern bool EnableFov,AimingLine;
         }
     }
@@ -713,66 +712,6 @@ void DrawTeamID(ASTExtraPlayerCharacter* p, ImDrawList* d, ImVec2 healthPos, boo
     d->AddText(mainFont, teamFontSize, textPos, IM_COL32(255,255,0,255), teamStr.c_str());
 }
 
-void DrawWeaponName(ASTExtraPlayerCharacter* p, ImDrawList* d, bool textBorder)
-{
-    if (!p || !p->RootComponent)
-        return;
-
-    FVector root = p->RootComponent->K2_GetComponentLocation();
-
-    FVector headPos = root;
-    headPos.Z += 90.0f;
-
-    FVector2D screenHead;
-    if (!WorldToScreenBone(headPos, &screenHead))
-        return;
-
-    screenHead.X *= espProjectionScale.x;
-    screenHead.Y *= espProjectionScale.y;
-
-    std::string weaponName = "Fist";
-    if (auto wm = p->WeaponManagerComponent)
-    {
-        auto slot = wm->GetCurrentUsingPropSlot();
-        if ((int)slot.GetValue() >= 1 && (int)slot.GetValue() <= 3)
-        {
-            if (auto cw = wm->CurrentWeaponReplicated)
-                weaponName = cw->GetWeaponName().ToString();
-        }
-    }
-
-    float weaponFontSize = 9.5f;
-
-    ImVec2 weaponSize = mainFont->CalcTextSizeA(
-        weaponFontSize,
-        FLT_MAX,
-        0.0f,
-        weaponName.c_str()
-    );
-
-    ImVec2 textPos;
-
-    textPos.x = screenHead.X - weaponSize.x * 0.5f;
-    textPos.y = screenHead.Y - weaponSize.y - 5.0f;
-    if(imgui::Health)textPos.y-=38.f*HealthCardScale();
-
-    if (textBorder)
-        DrawEspTextStroke(d, 
-            mainFont,
-            weaponFontSize,
-            textPos,
-            IM_COL32(0,0,0,200),
-            weaponName.c_str()
-        );
-
-    d->AddText(
-        mainFont,
-        weaponFontSize,
-        textPos,
-        IM_COL32(255,255,255,255),
-        weaponName.c_str()
-    );
-}
 
 static void DrawPlayerDistance(ImDrawList* draw, ImVec2 feet, float distance) {
     if (!draw || !std::isfinite(distance) || distance <= .5f) return;
@@ -1290,7 +1229,7 @@ void DrawGameInfo()
 
 void DrawFOVCircle(float Cross)
 {
-    if (!Settings::Aimbot::SilentAimSettings::EnableFov)
+    if (!Settings::Aimbot::Options::EnableFov)
         return;
     if (Cross <= 0.0f) return;  
 
@@ -1319,7 +1258,7 @@ bool WorldToScreenBone(const FVector& WorldLocation, FVector2D* Out)
 
 void DrawAimingLine()
 {
-    if (!Settings::Aimbot::SilentAimSettings::AimingLine || !g_PlayerController)
+    if (!Settings::Aimbot::Options::AimingLine || !g_PlayerController)
         return;
 
     ImDrawList* d = ImGui::GetBackgroundDrawList();
@@ -1509,20 +1448,6 @@ if (IsStyle == 0)
             d->AddText(mainFont, nfs, np, IM_COL32(255,255,255,255), nameStr.c_str());
         }
 
-        if (imgui::Weapon) {
-            std::string wepName = "Fist";
-            if (auto wm = p->WeaponManagerComponent) {
-                auto slot = wm->GetCurrentUsingPropSlot();
-                if ((int)slot.GetValue() >= 1 && (int)slot.GetValue() <= 3)
-                    if (auto cw = wm->CurrentWeaponReplicated)
-                        wepName = cw->GetWeaponName().ToString();
-            }
-            const float wfs = 8.5f;
-            ImVec2 wsz = mainFont->CalcTextSizeA(wfs, FLT_MAX, 0.0f, wepName.c_str());
-            ImVec2 wp(LocationScreen.x - wsz.x * 0.5f, bT - 28.0f-(imgui::Health?32.f*HealthCardScale():0.f));
-            if (textBorder) DrawEspTextStroke(d, mainFont, wfs, wp, IM_COL32(0,0,0,200), wepName.c_str());
-            d->AddText(mainFont, wfs, wp, IM_COL32(255,210,70,255), wepName.c_str());
-        }
 
         if (imgui::Line && hs.X > 0.f && hs.Y > 0.f && hs.Y < ImGui::GetIO().DisplaySize.y) {
             ImU32 lineColorU32 = boxU32;
@@ -1560,7 +1485,6 @@ ImVec2 hexCenter{};
 if (imgui::Health)  { hexCenter = DrawHealthVnHax(p, d); }
 if (imgui::Name && !imgui::Health)DrawPlayerName(p, d, textBorder);
 if (imgui::TeamID)    DrawTeamID(p, d, hexCenter, textBorder);
-if (imgui::Weapon)    DrawWeaponName(p, d, textBorder);
 
 
 
@@ -1586,12 +1510,12 @@ if (imgui::ESP && imgui::Alert360)
     Draw360Alert(cache); 
 }
 
-if (Settings::Aimbot::Tick || Enable) {
-if (Settings::Aimbot::SilentAimSettings::EnableFov && Cross > 0.0f) {
+if (Settings::Aimbot::Tick) {
+if (Settings::Aimbot::Options::EnableFov && Cross > 0.0f) {
     DrawFOVCircle(Cross);
 }}
-if (Settings::Aimbot::Tick || Enable) {
-if (Settings::Aimbot::SilentAimSettings::AimingLine) {
+if (Settings::Aimbot::Tick) {
+if (Settings::Aimbot::Options::AimingLine) {
     DrawAimingLine();
 }}
 

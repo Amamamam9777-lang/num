@@ -203,7 +203,7 @@ MTLRenderPassDescriptor* renderPassDescriptor = view.currentRenderPassDescriptor
         ImGui::NewFrame();
         WOLFLicenseStart();
         if (WOLFLicenseIsReady()) {
-            if (imgui::ESP || Settings::Aimbot::Tick || Enable) {
+            if (imgui::ESP || Settings::Aimbot::Tick) {
                 Drawesp();
             }
             DrawWorldEsp();
@@ -246,7 +246,6 @@ extern bool AimVisibleCheck, AimOnlyVisible, AimNoWallShot;
     imgui::TeamID      = configManager::readBoolean(config, "ESP", "TEAM_ID", false);
     imgui::Distance    = configManager::readBoolean(config, "ESP", "DISTANCE", false);
     imgui::EnemyCount  = configManager::readBoolean(config, "ESP", "ENEMY_COUNT", false);
-    imgui::Weapon      = configManager::readBoolean(config, "ESP", "WEAPON", false);
     imgui::Bone        = configManager::readBoolean(config, "ESP", "BONE", false);
     imgui::GameInfo    = configManager::readBoolean(config, "ESP", "GAME_INFO", false);
     imgui::EnemyAiming    = configManager::readBoolean(config, "ESP", "ENEMY_AIMING", false);
@@ -268,16 +267,13 @@ extern bool AimVisibleCheck, AimOnlyVisible, AimNoWallShot;
 
     Settings::Aimbot::Tick = configManager::readBoolean(config, "AIMBOT", "ENABLED", false);
     Settings::Aimbot::AimMethod = ImClamp(configManager::readInteger(config, "AIMBOT", "MODE", 0), 0, 2);
-    Enable = configManager::readBoolean(config, "AIMBOT", "SILENT_AIM", false) &&
-             Settings::Aimbot::Tick && Settings::Aimbot::AimMethod != 0;
-    Settings::Aimbot::SilentAim = Enable;
-    Settings::Aimbot::SilentAimSettings::AimingLine = configManager::readBoolean(config, "AIMBOT", "AIM_LINE", false);
-    Settings::Aimbot::SilentAimSettings::EnableFov = configManager::readBoolean(config, "AIMBOT", "SHOWFOV", true);
-    Settings::Aimbot::SilentAimSettings::Prediction = configManager::readBoolean(config, "AIMBOT", "PREDICTION", true);
-    Settings::Aimbot::SilentAimSettings::AimKnocked = configManager::readBoolean(config, "AIMBOT", "IGNOREKNOCKED", false);
-    Settings::Aimbot::SilentAimSettings::Highprecisiontracking = configManager::readBoolean(config, "AIMBOT", "IGNOREBOTS", false);
-    Settings::Aimbot::SilentAimSettings::Aimpositon = ImClamp(configManager::readInteger(config, "AIMBOT", "TARGET", 0), 0, 4);
-    Settings::Aimbot::SilentAimSettings::MaxStepDeg = ImClamp(configManager::readFloat(config, "AIMBOT", "MAX_STEP", 2.f), .3f, 8.f);
+    Settings::Aimbot::Options::AimingLine = configManager::readBoolean(config, "AIMBOT", "AIM_LINE", false);
+    Settings::Aimbot::Options::EnableFov = configManager::readBoolean(config, "AIMBOT", "SHOWFOV", true);
+    Settings::Aimbot::Options::Prediction = configManager::readBoolean(config, "AIMBOT", "PREDICTION", true);
+    Settings::Aimbot::Options::AimKnocked = configManager::readBoolean(config, "AIMBOT", "IGNOREKNOCKED", false);
+    Settings::Aimbot::Options::Highprecisiontracking = configManager::readBoolean(config, "AIMBOT", "IGNOREBOTS", false);
+    Settings::Aimbot::Options::Aimpositon = ImClamp(configManager::readInteger(config, "AIMBOT", "TARGET", 0), 0, 4);
+    Settings::Aimbot::Options::MaxStepDeg = ImClamp(configManager::readFloat(config, "AIMBOT", "MAX_STEP", 2.f), .3f, 8.f);
     Settings::isVisibilityCheck = configManager::readBoolean(config, "AIMBOT", "VISCHECK", true);
     // аим бьёт только в реально видимую часть тела (по умолчанию включено)
     AimVisibleCheck = configManager::readBoolean(config, "AIMBOT", "AIM_VISCHECK", true);
@@ -285,11 +281,10 @@ extern bool AimVisibleCheck, AimOnlyVisible, AimNoWallShot;
     AimNoWallShot   = configManager::readBoolean(config, "AIMBOT", "AIM_NOWALL",  true);
     AimSmooth = ImClamp(configManager::readFloat(config, "AIMBOT", "SPEED", 5.f), 2.f, 30.f);
     Cross = ImClamp(configManager::readFloat(config, "AIMBOT", "FOV", 200.f), 30.f, 300.f);
-    SilentAimMaxDistance = ImClamp(configManager::readFloat(config, "AIMBOT", "SILENT_DISTANCE", 150.f), 50.f, 355.f);
-    追踪概率 = ImClamp(configManager::readFloat(config, "AIMBOT", "HITPROB", 100.f), 0.f, 100.f);
+    AimMaxDistance = ImClamp(configManager::readFloat(config, "AIMBOT", "DISTANCE_MAX", 150.f), 50.f, 355.f);
     自动开火 = configManager::readBoolean(config, "AIMBOT", "AUTOFIRE", false) && Settings::Aimbot::Tick;
     瞄准线 = configManager::readBoolean(config, "AIMBOT", "AIMLINE", false);
-    ShowFov = Settings::Aimbot::SilentAimSettings::EnableFov;
+    ShowFov = Settings::Aimbot::Options::EnableFov;
     VisCheck = Settings::isVisibilityCheck;
     FixShoot = configManager::readBoolean(config, "AIMBOT", "FIXSHOOT", false);
     打击圈 = configManager::readInteger(config, "AIMBOT", "FOVSTYLE", 0);
@@ -297,27 +292,6 @@ extern bool AimVisibleCheck, AimOnlyVisible, AimNoWallShot;
     AimF = configManager::readInteger(config, "AIMBOT", "ATTACKMETHOD", 1);
     g_disstance = configManager::readFloat(config, "AIMBOT", "DISTANCE", 300.f);
 
-    MemoryFastScope = configManager::readBoolean(config, "MEMORY", "FASTSCOPE", false);
-    MemoryZoom = configManager::readBoolean(config, "MEMORY", "ZOOM", false);
-    MemoryDamage = configManager::readBoolean(config, "MEMORY", "DAMAGE", false);
-    MemoryRainbow = configManager::readBoolean(config, "MEMORY", "RAINBOW", false);
-    MemoryCrossSpin = configManager::readBoolean(config, "MEMORY", "CROSSSPIN", false);
-    MemoryRainbowSpeed = ImClamp(configManager::readFloat(config, "MEMORY", "RAINBOW_SPEED", 1.6f), .1f, 2.4f);
-    MemoryCrossSpinSpeed = ImClamp(configManager::readFloat(config, "MEMORY", "CROSSSPIN_SPEED", 180.f), 0.f, 180.f);
-    MemoryZoomFov = ImClamp(configManager::readFloat(config, "MEMORY", "ZOOM_FOV", 40.f), 20.f, 90.f);
-    WideView = configManager::readBoolean(config, "SETTINGS", "IPADVIEW", false);
-    WideValue = ImClamp(configManager::readInteger(config, "SETTINGS", "TPP", 100), 80, 160);
-    IsFastSwitch = configManager::readBoolean(config, "MEMORY", "FASTSWITCH", false);
-    IsNocamerashake = configManager::readBoolean(config, "MEMORY", "NOCAMERASHAKE", false);
-    IsNorecoil2 = configManager::readBoolean(config, "MEMORY", "NORECOIL2", false);
-    IsFastshoot = configManager::readBoolean(config, "MEMORY", "FASTSHOOT", false);   
-    IsFastDrop = configManager::readBoolean(config,"MEMORY","FASTDROP",false);
-    chaynhanhv2 = configManager::readBoolean(config,"MEMORY","SUPERRUN",false);
-    isSpinning = configManager::readBoolean(config,"MEMORY","SPIN",false);
-    tocdoquay = configManager::readFloat(config,"MEMORY","SPINSPEED",0.f);
-    crosshairSizeSlider = ImClamp(configManager::readFloat(config,"MEMORY","CROSSSIZE",0.f), 0.f, 20.f);
-    HitX = configManager::readBoolean(config,"MEMORY","HITX",false);
-    IsCrossHair = configManager::readBoolean(config,"MEMORY","SMALLCROSS",false);
 
     
     hideHacker = configManager::readBoolean(config, "SYSTEM", "HIDERECORD", false);
@@ -1208,7 +1182,7 @@ static FVector GetBestBonePosVisible(ASTExtraPlayerCharacter* P, APlayerControll
 static bool AimVisiblePoint(ASTExtraPlayerCharacter* player, ASTExtraPlayerController* controller, FVector* out) {
     if (!player || !player->Mesh || !out) return false;
     const FVector eye = AimEye(controller);
-    const int prefer = Settings::Aimbot::SilentAimSettings::Aimpositon;
+    const int prefer = Settings::Aimbot::Options::Aimpositon;
     if (AimVis::BestPoint(player, eye, prefer, out)) return true;
     // ни одной видимой кости: если пользователь снял "Skip enemies fully behind cover",
     // берём кость напрямую (иначе аим/сила-аим молча не работали по скрытой цели)
@@ -1237,8 +1211,7 @@ ASTExtraPlayerCharacter* GetTargetByCrossDist() {
     if (viewportWidth <= 0 || viewportHeight <= 0) return nullptr;
     const float scaleX = displayWidth / viewportWidth, scaleY = displayHeight / viewportHeight;
     const float centerX = displayWidth * .5f, centerY = displayHeight * .5f;
-    const bool bulletTrack = Enable;
-    float nearest = bulletTrack ? std::numeric_limits<float>::infinity() : Cross * Cross;
+    float nearest = Cross * Cross;
     ASTExtraPlayerCharacter* result = nullptr;
     std::vector<ASTExtraPlayerCharacter*> players;
     GetAllActors(players);
@@ -1247,17 +1220,17 @@ ASTExtraPlayerCharacter* GetTargetByCrossDist() {
             candidate->TeamID == player->TeamID || candidate->bDead || candidate->bHidden ||
             !candidate->Mesh || !candidate->RootComponent)
             continue;
-        if (Settings::Aimbot::SilentAimSettings::AimKnocked && candidate->Health <= 0.f)
+        if (Settings::Aimbot::Options::AimKnocked && candidate->Health <= 0.f)
             continue;
-        if (Settings::Aimbot::SilentAimSettings::Highprecisiontracking && (candidate->bEnsure || candidate->bIsAI))
+        if (Settings::Aimbot::Options::Highprecisiontracking && (candidate->bEnsure || candidate->bIsAI))
             continue;
         const float distance = player->GetDistanceTo(candidate) / 100.f;
-        if (!std::isfinite(distance) || distance > SilentAimMaxDistance)
+        if (!std::isfinite(distance) || distance > AimMaxDistance)
             continue;
         const FVector eye = AimEye(controller);
         FVector point{};
         {
-            const int prefer = Settings::Aimbot::SilentAimSettings::Aimpositon;
+            const int prefer = Settings::Aimbot::Options::Aimpositon;
             if (!AimVis::BestPoint(candidate, eye, prefer, &point)) {
                 // всё тело за укрытием: либо цель не берём (по умолчанию),
                 // либо, если пользователь разрешил, берём кость напрямую
@@ -1267,7 +1240,7 @@ ASTExtraPlayerCharacter* GetTargetByCrossDist() {
         }
         if (!(point.X || point.Y || point.Z)) continue;
         float metric = distance * distance;
-        if (!bulletTrack) {
+        {
             FVector2D screen;
             if (!UGameplayStatics::ProjectWorldToScreen(controller, point, false, &screen)) continue;
             const float x = screen.X * scaleX, y = screen.Y * scaleY;
@@ -1316,45 +1289,12 @@ static void UpdateAutoFire(ASTExtraPlayerCharacter* player, ASTExtraPlayerContro
 }
 
 
-bool  VehicleAimNearCrosshair = false;
-bool  VehicleVisCheck         = false;
-
-float VehicleAimConeDeg   = 8.0f;
-float VehicleAimHeightZ   = 50.0f;
-float SilentAimPingMs     = 0.0f;
-
-// HMOOD__TG@i_8_f
 static inline float Dot3(const FVector& a, const FVector& b){ return a.X*b.X + a.Y*b.Y + a.Z*b.Z; }
 // HMOOD__TG@i_8_f
 static inline float Len (const FVector& v){ return sqrtf(v.X*v.X + v.Y*v.Y + v.Z*v.Z); }
 // HMOOD__TG@i_8_f
 static inline float DegToRad(float d){ return d * 0.017453292519943295f; }  
 
-// HMOOD__TG@i_8_f
-static float GetPingSeconds(APlayerController*  ) {
-    float ms = SilentAimPingMs;
-    if (ms < 0.f)   ms = 0.f;
-    if (ms > 400.f) ms = 400.f;
-    return ms * 0.001f;
-}
-
-
-// HMOOD__TG@i_8_f
-static bool IsPartiallyVisible(APlayerController* PC, AActor* Other, const FVector& viewLoc){
-    if (!PC || !Other) return false;
-    if (PC->LineOfSightTo(Other, viewLoc, true)) return true;
-
-    FVector to = UKismetMathLibrary::Subtract_VectorVector(Other->K2_GetActorLocation(), viewLoc);
-    float   d  = Len(to);
-    if (d <= 12000.f) {
-        FRotator rot = PC->GetControlRotation();
-        FVector fwd  = UKismetMathLibrary::GetForwardVector(rot);
-        FVector dir  = { to.X/d, to.Y/d, to.Z/d };
-        float   cosT = Dot3(fwd, dir);
-        if (cosT > cosf(DegToRad(6.0f))) return true;
-    }
-    return false;
-}
 
 
 // HMOOD__TG@i_8_f
@@ -1394,228 +1334,7 @@ static FVector GetBestBonePosVisible(ASTExtraPlayerCharacter* P, APlayerControll
 
  
 // HMOOD__TG@i_8_f
-static ASTExtraVehicleBase* PickVehicleNearCrosshair(
-    APlayerController* PC, const FVector& start, const FRotator& shotRot, float coneDeg, bool doVis)
-{
-    if (!PC || !g_LocalPlayer) return nullptr;
-
-    TArray<AActor*> all;
-    UGameplayStatics::GetAllActorsOfClass((UObject*)PC, AActor::StaticClass(), &all);
-
-    FVector aimDir = UKismetMathLibrary::GetForwardVector(shotRot);
-    float l2 = aimDir.X*aimDir.X + aimDir.Y*aimDir.Y + aimDir.Z*aimDir.Z;
-    if (l2 < 0.5f && PC->PlayerCameraManager)
-        aimDir = UKismetMathLibrary::GetForwardVector(PC->PlayerCameraManager->GetCameraRotation());
-
-    const float coneCos = cosf(DegToRad(coneDeg>0.f?coneDeg:10.f));
-    FVector viewLoc = g_LocalPlayer->GetBonePos("Head", {}); viewLoc.Z += 10.f;
-
-    float best = 1e9f;
-    ASTExtraVehicleBase* bestVeh = nullptr;
-
-    for (int i=0;i<all.Num();++i){
-        AActor* a = all[i];
-        if (!a || !a->IsA(ASTExtraVehicleBase::StaticClass())) continue;
-
-        auto* V = (ASTExtraVehicleBase*)a;
-        if (!V->RootComponent) continue;
-        if (doVis && !IsPartiallyVisible(PC, V, viewLoc)) continue;
-
-        FVector to = UKismetMathLibrary::Subtract_VectorVector(V->K2_GetActorLocation(), start);
-        float d = Len(to); if (d < 1.f) continue;
-
-        FVector dir = { to.X/d, to.Y/d, to.Z/d };
-        float dot = Dot3(aimDir, dir);
-        if (dot < coneCos) continue;
-
-        float score = (1.f - dot)*1000.f + (d * 0.001f);
-        if (score < best){ best = score; bestVeh = V; }
-    }
-    return bestVeh;
-}
-
-// HMOOD__TG@i_8_f
-static ASTExtraPlayerCharacter* FindVehicleOccupant(ASTExtraVehicleBase* Veh){
-    if (!Veh) return nullptr;
-
-    TArray<AActor*> allP;
-    UGameplayStatics::GetAllActorsOfClass((UObject*)Veh, ASTExtraPlayerCharacter::StaticClass(), &allP);
-
-    ASTExtraPlayerCharacter* best = nullptr;
-    float bestD = 1e9f;
-
-    FVector cam = g_LocalPlayer ? g_LocalPlayer->GetBonePos("Head", {}) : FVector();
-    cam.Z += 10.f;
-
-    for (int i=0;i<allP.Num();++i){
-        auto* P = (ASTExtraPlayerCharacter*)allP[i];
-        if (!P || P==g_LocalPlayer) continue;
-        if (P->bDead) continue;
-        if (P->CurrentVehicle != Veh) continue;
-
-        float d = Len(UKismetMathLibrary::Subtract_VectorVector(P->K2_GetActorLocation(), cam));
-        if (d < bestD){ bestD = d; best = P; }
-    }
-    return best;
-}
-
-// HMOOD__TG@i_8_f
-static ASTExtraPlayerCharacter* PickAirborneOrPeekNearCrosshair(
-    APlayerController* PC, const FVector& start, const FRotator& shotRot, float coneDeg)
-{
-    if (!PC || !g_LocalPlayer) return nullptr;
-
-    TArray<AActor*> allP;
-    UGameplayStatics::GetAllActorsOfClass((UObject*)PC, ASTExtraPlayerCharacter::StaticClass(), &allP);
-
-    FVector aimDir = UKismetMathLibrary::GetForwardVector(shotRot);
-    float l2 = aimDir.X*aimDir.X + aimDir.Y*aimDir.Y + aimDir.Z*aimDir.Z;
-    if (l2 < 0.5f && PC->PlayerCameraManager)
-        aimDir = UKismetMathLibrary::GetForwardVector(PC->PlayerCameraManager->GetCameraRotation());
-
-    const float coneCos = cosf(DegToRad(coneDeg>0.f?coneDeg:8.f));
-    FVector viewLoc = g_LocalPlayer->GetBonePos("Head", {}); viewLoc.Z += 10.f;
-
-    ASTExtraPlayerCharacter* best = nullptr;
-    float bestScore = 1e9f;
-
-    for (int i=0;i<allP.Num();++i){
-        auto* P = (ASTExtraPlayerCharacter*)allP[i];
-        if (!P || P==g_LocalPlayer) continue;
-        if (P->bDead) continue;
-
-        FVector v = P->GetVelocity();
-        bool airborneish = (fabsf(v.Z) > 120.f);
-
-        if (!airborneish && !IsPartiallyVisible(PC, (AActor*)P, viewLoc)) continue;
-
-        FVector to = UKismetMathLibrary::Subtract_VectorVector(P->K2_GetActorLocation(), start);
-        float d = Len(to); if (d < 1.f) continue;
-
-        FVector dir = { to.X/d, to.Y/d, to.Z/d };
-        float dot = Dot3(aimDir, dir);
-        if (dot < coneCos) continue;
-
-        float score = (1.f - dot)*1000.f + (d * 0.001f);
-        if (score < bestScore){ bestScore = score; best = P; }
-    }
-    return best;
-}
-
- 
 void (*orig_shoot_event)(USTExtraShootWeaponComponent *thiz, FVector start, FRotator rot, void *unk1, int unk2) = 0;
-// HMOOD__TG@i_8_f
-void shoot_event(USTExtraShootWeaponComponent *thiz, FVector start, FRotator rot, ASTExtraShootWeapon *weapon, int unk1) {
-    if (!Enable || !Settings::Aimbot::Tick || Settings::Aimbot::AimMethod == 0 ||
-        !IsLogin || !g_LocalPlayer || !g_PlayerController || !thiz)
-        return orig_shoot_event(thiz, start, rot, weapon, unk1);
-    const float probability = std::isfinite(追踪概率) ? ImClamp(追踪概率, 0.f, 100.f) : 0.f;
-    if (probability <= 0.f || (probability < 100.f && arc4random_uniform(10000) >= (uint32_t)(probability * 100.f)))
-        return orig_shoot_event(thiz, start, rot, weapon, unk1);
-    UKismetMathLibrary* UMC = (UKismetMathLibrary*)UKismetMathLibrary::StaticClass();
-
-    ASTExtraPlayerCharacter* Target = nullptr;
-
- 
-    if (Enable) Target = VIP_Fov_Based();
-    
-     
-    if (Target && g_LocalPlayer) {
-        float dist = g_LocalPlayer->GetDistanceTo(Target) / 100.0f;
-        if (dist > SilentAimMaxDistance) {
-            Target = nullptr;   
-        }
-    }
-    
-    ASTExtraVehicleBase* VehicleChosen = nullptr;
-    if (!Target && VehicleAimNearCrosshair && g_LocalController) {
-        float cone = (VehicleAimConeDeg>0.f?VehicleAimConeDeg:8.f);
-        VehicleChosen = PickVehicleNearCrosshair(g_LocalController, start, rot, cone, VehicleVisCheck);
-        if (VehicleChosen) {
-            if (ASTExtraPlayerCharacter* occ = FindVehicleOccupant(VehicleChosen)) {
-                Target = occ;             
-                VehicleChosen = nullptr;  
-            }
-        }
-    }
-
-if (Target && g_LocalPlayer) {
-    float dist = g_LocalPlayer->GetDistanceTo(Target) / 100.0f;
-    if (dist > SilentAimMaxDistance) {
-        Target = nullptr;
-    }
-}
-
-    if (Target || VehicleChosen) {
-        bool triggerOk = false;
-
-    triggerOk = IsAimTriggerActive(g_LocalPlayer);
-
-        if (triggerOk) {
-            FVector targetAimPos{};
-
-            if (Target) {
-                FVector bonePos{};
-                // только видимая часть тела; если ничего не видно - выстрел не подменяем
-                if (!AimVisiblePoint(Target, g_PlayerController, &bonePos))
-                    return orig_shoot_event(thiz, start, rot, weapon, unk1);
-
-                if (auto SW = thiz->ShootWeaponEntityComponent) {
-                    float spd = SW->BulletFireSpeed;
-                    if (spd > 1.f && Settings::Aimbot::SilentAimSettings::Prediction) {
-                        ASTExtraVehicleBase* curVeh = Target->CurrentVehicle;
-                        FVector tgtVel = curVeh ? curVeh->ReplicatedMovement.LinearVelocity
-                                                : Target->GetVelocity();
-
-                         
-                        const bool airborneish = fabsf(tgtVel.Z) > 120.f;
-
-                        float dist = Len(UMC->Subtract_VectorVector(bonePos, start));
-                        float t = dist/spd + GetPingSeconds(g_LocalController);
-                        if (airborneish) t += 0.05f;   
-
-                        targetAimPos = UMC->Add_VectorVector(bonePos, UMC->Multiply_VectorFloat(tgtVel, t));
-                        targetAimPos.Z += 0.5f * 980.f * t * t;  
-
-                        if (airborneish && (bonePos.Z - start.Z) > 600.f) {
-                            targetAimPos.Z += 15.f;  
-                        }
-                    } else {
-                        targetAimPos = bonePos;
-                    }
-                } else {
-                    targetAimPos = bonePos;
-                }
-                // упреждение не должно уводить пулю за укрытие
-                targetAimPos = AimVis::ClampPrediction(bonePos, targetAimPos);
-            }
-            else if (VehicleChosen) {
-                targetAimPos = VehicleChosen->K2_GetActorLocation();
-                targetAimPos.Z += (VehicleAimHeightZ != 0.f ? VehicleAimHeightZ : 50.f);
-
-                if (auto SW = thiz->ShootWeaponEntityComponent) {
-                    float spd = SW->BulletFireSpeed;
-                    if (spd > 1.f && Settings::Aimbot::SilentAimSettings::Prediction) {
-                        FVector vel = VehicleChosen->ReplicatedMovement.LinearVelocity;
-                        float dist = g_LocalPlayer->GetDistanceTo(VehicleChosen);
-                        float t = dist/spd + GetPingSeconds(g_LocalController);
-
-                        targetAimPos = UMC->Add_VectorVector(targetAimPos, UMC->Multiply_VectorFloat(vel, t));
-                        targetAimPos.Z += 0.5f * 980.f * t * t;
-                    }
-                }
-            }
-
-            if (!std::isfinite(targetAimPos.X) || !std::isfinite(targetAimPos.Y) || !std::isfinite(targetAimPos.Z))
-                return orig_shoot_event(thiz, start, rot, weapon, unk1);
-            FVector fDir = UMC->Subtract_VectorVector(targetAimPos, start);
-            rot = UMC->Conv_VectorToRotator(fDir);
-            return orig_shoot_event(thiz, targetAimPos, rot, weapon, unk1);
-        }
-    }
-
-    return orig_shoot_event(thiz, start, rot, weapon, unk1);
-}
 // HMOOD__TG@i_8_f
 const char *GetVehicleName(ASTExtraVehicleBase *Vehicle)
 {
@@ -1905,64 +1624,6 @@ void ResetGuestAccount() {
 }
 
 // HMOOD__TG@i_8_f
-static void ApplyMemoryReferenceOptions(ASTExtraPlayerCharacter* player, ASTExtraPlayerController* controller) {
-    if (!player || !controller) return;
-    struct Value { float original = 0.f; bool applied = false; };
-    struct IntegerValue { int original = 0; bool applied = false; };
-    using Key = std::tuple<uintptr_t, int, uintptr_t>;
-    static std::map<Key, Value> floats;
-    static std::map<Key, IntegerValue> integers;
-    static uintptr_t previousController = 0;
-    if (previousController != (uintptr_t)controller) {
-        floats.clear(); integers.clear(); previousController = (uintptr_t)controller;
-    }
-    auto changeFloat = [&](UObject* owner, float& field, bool enabled, float value) {
-        const Key key((uintptr_t)owner, owner->InternalIndex, (uintptr_t)&field);
-        if (!enabled && floats.find(key) == floats.end()) return;
-        auto& saved = floats[key];
-        if (enabled) {
-            if (!saved.applied) saved.original = field;
-            field = value;
-            saved.applied = true;
-        } else if (saved.applied) { field = saved.original; saved.applied = false; }
-    };
-    auto changeInteger = [&](UObject* owner, int& field, bool enabled, int value) {
-        const Key key((uintptr_t)owner, owner->InternalIndex, (uintptr_t)&field);
-        if (!enabled && integers.find(key) == integers.end()) return;
-        auto& saved = integers[key];
-        if (enabled) {
-            if (!saved.applied) saved.original = field;
-            field = value;
-            saved.applied = true;
-        } else if (saved.applied) { field = saved.original; saved.applied = false; }
-    };
-    static const auto started = std::chrono::steady_clock::now();
-    const float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
-    static float previousTime = elapsed, phase = 0.f, spinAngle = 0.f;
-    const float delta = ImClamp(elapsed - previousTime, 0.f, .1f);
-    previousTime = elapsed;
-    if (MemoryRainbow) phase = fmodf(phase + delta * ImClamp(MemoryRainbowSpeed, .1f, 2.4f), 6.2831853f);
-    if (MemoryCrossSpin) spinAngle = fmodf(spinAngle - delta * ImClamp(MemoryCrossSpinSpeed, 0.f, 180.f), 360.f);
-    changeFloat(controller, controller->CrossHairColor.R, MemoryRainbow, .5f + .5f * sinf(phase));
-    changeFloat(controller, controller->CrossHairColor.G, MemoryRainbow, .5f + .5f * sinf(phase + 2.094395f));
-    changeFloat(controller, controller->CrossHairColor.B, MemoryRainbow, .5f + .5f * sinf(phase + 4.18879f));
-    changeFloat(controller, controller->CrossHairColor.A, MemoryRainbow, 1.f);
-    changeInteger(controller, controller->GameReplayType, MemoryDamage, player->bIsWeaponFiring ? 2 : 1);
-    if (auto* camera = player->ScopeCameraComp) {
-        float& fov = *(float*)((uintptr_t)&camera->OrthoWidth - sizeof(float));
-        changeFloat(camera, fov, MemoryZoom && player->bIsGunADS, ImClamp(MemoryZoomFov, 20.f, 90.f));
-    }
-    auto* manager = player->WeaponManagerComponent;
-    if (!manager || !manager->CurrentWeaponReplicated ||
-        !manager->CurrentWeaponReplicated->IsA(ASTExtraShootWeapon::StaticClass())) return;
-    auto* weapon = (ASTExtraShootWeapon*)manager->CurrentWeaponReplicated;
-    if (auto* entity = weapon->ShootWeaponEntityComp)
-        changeFloat(entity, entity->WeaponAimInTime, MemoryFastScope, .01f);
-    if (auto* cross = weapon->CachedCrossHairComponent)
-        changeFloat(cross, cross->RotateAngle, MemoryCrossSpin, spinAngle);
-}
-
-// HMOOD__TG@i_8_f
 void RenderESP(AHUD *HUD, int ScreenWidth, int ScreenHeight) {
                      
     
@@ -2060,86 +1721,7 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
                             g_PlayerController = localPlayerController;
                             g_LocalController = localPlayerController;
 
-                        auto* camera = localPlayer->ThirdPersonCameraComponent;
-                        static uintptr_t previousCamera = 0;
-                        static float originalView = 90.f;
-                        static bool viewApplied = false;
-                        if (camera) {
-                            float* view = (float*)((uintptr_t)&camera->OrthoWidth - sizeof(float));
-                            if (previousCamera != (uintptr_t)camera) {
-                                previousCamera = (uintptr_t)camera;
-                                originalView = *view;
-                                viewApplied = false;
-                            }
-                            if (WideView) {
-                                if (!viewApplied) originalView = *view;
-                                *view = (float)ImClamp(WideValue, 80, 160);
-                                viewApplied = true;
-                            } else if (viewApplied) {
-                                *view = originalView;
-                                viewApplied = false;
-                            }
-                        }
-
-if(g_LocalPlayer){
-                            
- if (Blacksky) {
-    g_LocalPlayer->SetWeaponShootType(ESTEWeaponShootType::ESTEWeaponShootType__Auto);
-}
-}
-                if (localPlayer)
-                {
-                                     
-                                                            if (localPlayer->bIsGunADS){
-                                localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
-                            }else{
-                                if (!localPlayer->bIsWeaponFiring){
-                                    localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
-                                }else{
-                            if (isSpinning) {
-                                if (localPlayer->bIsWeaponFiring){
-                            localPlayer->MeshContainer->RelativeRotation = { 0,DanceValue ,0 };
-                              DanceValue += DancerValue;
-                             if (DanceValue >= 360.0f)
-                              DanceValue = 0.0f;
-                             DanceValue += tocdoquay;
-}
-}}}
-} 
-
-
-if(下雨){
-g_LocalPlayer->STPlayerController->SetIsRainy(true);
-
-                                                    }
-
-if (下雪特效){
-
-                                                        g_LocalPlayer->STPlayerController->SetIsSnowy(true);
-
-                                                    }
-
-            
- 
-if (人物自杀 && IsLogin){
-                                                        g_LocalPlayer->STPlayerController->RPC_GiveUpGame(); 
-                                                    }
-if(重置游客){
-    ResetGuestAccount();
-}
-if(ResetGuest){
-ResetGuestAccount();
-                        
-}
-
-
-if (人物变大) {
-USceneComponent* MeshContainer = g_LocalPlayer->MeshContainer;
-MeshContainer->SetWorldScale3D({巨人, 巨人, 巨人});
-}
-
-
-if (Settings::Aimbot::Tick && !Enable) {
+if (Settings::Aimbot::Tick) {
                                                             ASTExtraPlayerCharacter *Target = GetTargetByCrossDist();
                                                             
                                                             if (Target && Target->RootComponent) {
@@ -2169,7 +1751,7 @@ if (triggerOk && localPlayerController->PlayerCameraManager) {
                                                                                                 {
                                                                                                     UShootWeaponEntity *ShootWeaponEntityComponent = ShootWeaponComponent->ShootWeaponEntityComponent;
                                                                                                     
-                                                                                                    if (ShootWeaponEntityComponent && ShootWeaponEntityComponent->BulletFireSpeed > 1.f && Settings::Aimbot::SilentAimSettings::Prediction) {
+                                                                                                    if (ShootWeaponEntityComponent && ShootWeaponEntityComponent->BulletFireSpeed > 1.f && Settings::Aimbot::Options::Prediction) {
                                                                                                         ASTExtraVehicleBase *CurrentVehicle = Target->CurrentVehicle;
                                                                                                         if (CurrentVehicle) {
                                                                                                             FVector LinearVelocity = CurrentVehicle->ReplicatedMovement.LinearVelocity;
@@ -2203,7 +1785,7 @@ Yaptr.Yaw = std::remainder(Yaptr.Yaw - CpYaT.Yaw, 360.f);
 Yaptr.Pitch -= CpYaT.Pitch;
 Yaptr.Roll = 0.f;
 
-const float maxStep = ImClamp(Settings::Aimbot::SilentAimSettings::MaxStepDeg, .3f, 8.f);
+const float maxStep = ImClamp(Settings::Aimbot::Options::MaxStepDeg, .3f, 8.f);
 const float smooth = ImClamp(AimSmooth, 2.f, 30.f);
 auto clampDelta = [](float v, float step) -> float {
     return v > step ? step : (v < -step ? -step : v);
@@ -2222,249 +1804,8 @@ localPlayer->AddControllerPitchInput(clampDelta(Yaptr.Pitch / smooth, maxStep));
                                                         }
 
 
-if (IsLaunch = true)
-            {
-                   if (Enable  && IsLogin || 坐标追 && IsLogin) { 
-                    auto WeaponManagerComponent = localPlayer->WeaponManagerComponent;
-                    if (WeaponManagerComponent) {
-                        auto propSlot = WeaponManagerComponent->GetCurrentUsingPropSlot();
-                        if ((int) propSlot.GetValue() >= 1 && (int) propSlot.GetValue() <= 3) {
-                            auto CurrentWeaponReplicated = (ASTExtraShootWeapon *) WeaponManagerComponent->CurrentWeaponReplicated;
-                            if (CurrentWeaponReplicated) {
-                                auto ShootWeaponComponent = CurrentWeaponReplicated->ShootWeaponComponent;
-                                if (ShootWeaponComponent) {
-                                    int shoot_event_idx = 174;
-                                    auto VTable = (void **) ShootWeaponComponent->VTable;
-                if (!initialized) {
-                    InitializeMemoryProtection();
-                }
-                                    if (VTable && (VTable[shoot_event_idx] != shoot_event)) {
-                                        orig_shoot_event = decltype(orig_shoot_event)(
-                                                VTable[shoot_event_idx]);
-                                        VTable[shoot_event_idx] = (void *) shoot_event;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-              IsLaunch = false;
-              }
-
-                            if(!localPlayer->IsUsingGrenade()) {
-                                    auto WeaponManagerComponent = localPlayer->WeaponManagerComponent;
-                                    if (WeaponManagerComponent) {
-                                        auto propSlot = WeaponManagerComponent->GetCurrentUsingPropSlot();
-                                        if ((int) propSlot.GetValue() >= 1 &&
-                                            (int) propSlot.GetValue() <= 3) {
-                                            auto CurrentWeaponReplicated = (ASTExtraShootWeapon *) WeaponManagerComponent->CurrentWeaponReplicated;
-                                            if (CurrentWeaponReplicated) {
-                                                auto ShootWeaponEntityComp = CurrentWeaponReplicated->ShootWeaponEntityComp;
-                                                auto ShootWeaponEffectComp = CurrentWeaponReplicated->ShootWeaponEffectComp;
-                                                
-                                                
-                                                auto ID = CurrentWeaponReplicated->GetWeaponID();
-                                                if(ID != 108004 && ID != 108003 && ID != 108002 && ID != 108001 && ID != 108000 && ID != 108005 && ID != 108006 && ID != 108007)
-                                                    if (ShootWeaponEntityComp && ShootWeaponEffectComp)
-                                                    {
-                                                      if (IsFastSwitch)
-{
-ShootWeaponEntityComp->SwitchFromBackpackToIdleTime = 0.0f;
- ShootWeaponEntityComp->SwitchFromIdleToBackpackTime = 0.0f;
-                                }
-                                            
-                                            if(IsCrossHair){  
-                                                memset(&ShootWeaponEntityComp->DeviationInfo, 0, sizeof(FSDeviation));
-                                                ShootWeaponEntityComp->ShotGunCenterPerc = 0.0f;
-                                                ShootWeaponEntityComp->ShotGunVerticalSpread = 0.0f;
-                                                ShootWeaponEntityComp->ShotGunHorizontalSpread = 0.0f;
-                                                ShootWeaponEntityComp->GameDeviationFactor = 0.0f;
-                                                ShootWeaponEntityComp->GameDeviationAccuracy = 0.0f;
-                                                ShootWeaponEntityComp->CrossHairInitialSize = 0.0f;
-                                                ShootWeaponEntityComp->CrossHairBurstSpeed = 0.0f;
-                                                ShootWeaponEntityComp->CrossHairBurstIncreaseSpeed = 0.0f;
-                                                ShootWeaponEntityComp->VehicleWeaponDeviationAngle = 0.0f;
-                                            }
-                                            if (IsFastshoot) {
-                                                ShootWeaponEntityComp->ShootInterval = 0.02f;  
-                                            }
-                                            if(IsNocamerashake) {
-                                                ShootWeaponEffectComp->CameraShakeInnerRadius = 0.0f;
-                                                ShootWeaponEffectComp->CameraShakeOuterRadius = 0.0f;
-                                                ShootWeaponEffectComp->CameraShakFalloff = 0.0f;
-                                                ShootWeaponEntityComp->AnimationKick = 0;
-                                            }
-                                            if(IsNorecoil2){
-                                                            ShootWeaponEntityComp->RecoilKickADS = 0.0f;
-                                                        }
-                                                        
-if(HitX){
-                                                            ShootWeaponEntityComp->ExtraHitPerformScale = 100;
-                                                            ShootWeaponEntityComp->HUDAlphaDecreaseSpeedScale = 1.f;
-                                                        }
-                                                        if(ReCo && IsLogin){
-                                                            {
-                                                                ShootWeaponEntityComp->AccessoriesVRecoilFactor = 0.0f;
-                                                                ShootWeaponEntityComp->AccessoriesHRecoilFactor = 0.0f;
-                                                                ShootWeaponEntityComp->AccessoriesRecoveryFactor = 0.0f;
-                                                            }
-                                                        }
-
-if (IsCrossHair) {
-    static float cnt = 0.0f;
-    float r = cos(cnt) * .5f + .5f;
-    float g = cos(cnt - 2.f * 3.14 / 3.f) * .5f + .5f;
-    float b = cos(cnt - 4.f * 3.14 / 3.f) * .5f + .5f;
-    
-    if (cnt >= FLT_MAX) {
-        cnt = 0.0f;
-    } else {
-        cnt += 0.01f;
-    }
-
-    memset(&ShootWeaponEntityComp->DeviationInfo, 0, sizeof(FSDeviation));
-    
-    ShootWeaponEntityComp->ShotGunCenterPerc = 0.0f;
-    ShootWeaponEntityComp->ShotGunVerticalSpread = 0.0f;
-    ShootWeaponEntityComp->ShotGunHorizontalSpread = 0.0f;
-    ShootWeaponEntityComp->GameDeviationFactor = 0.0f;
-    ShootWeaponEntityComp->GameDeviationAccuracy = 0.0f;
-
-     
-    ShootWeaponEntityComp->CrossHairInitialSize = crosshairSizeSlider;
-    ShootWeaponEntityComp->CrossHairBurstSpeed = crosshairSizeSlider;
-    ShootWeaponEntityComp->CrossHairBurstIncreaseSpeed = crosshairSizeSlider;
-
-    ShootWeaponEntityComp->VehicleWeaponDeviationAngle = 0.0f;
-}
-
-                                                        if(IsHitXPL){
-                                                            ShootWeaponEntityComp->ExtraHitPerformScale = 300;
-                                                            ShootWeaponEntityComp->HUDAlphaDecreaseSpeedScale = 5.1f;
-                                                        }
-                                                       
-
-if (CarFly) {
-    if (localPlayer->CurrentVehicle) {
-
-        static float CurrentHeight = 0.0f;  
-        auto CurrentVehicle = localPlayer->CurrentVehicle;
-        auto RootComponent = static_cast<UPrimitiveComponent*>(CurrentVehicle->K2_GetRootComponent());
-
-        if (RootComponent) {
-            if (localPlayer->CurrentVehicle->GetMoveForwardRate() > 0) {
-                FVector Velocity;
-
-                 
-                if (CurrentHeight < 70000.f) {   
-                     
-                    Velocity.X = carx;   
-                    Velocity.Y = cary;   
-                    Velocity.Z = carz;   
-
-                     
-                    CurrentHeight += Velocity.Z;   
-
-                     
-                    RootComponent->SetAllPhysicsLinearVelocity(Velocity, true);
-                } else {
-                    
-                    Velocity.Z = 0.f;
-                    RootComponent->SetAllPhysicsLinearVelocity(Velocity, true);
-                }
-            }
-        }
-    }
-}
-
-
-if (localPlayer) {
-
-    if (chaynhanhv2) {
-        localPlayer->CharacterMovement->GravityScale = -15.f;
-        localPlayer->CharacterMovement->JumpZVelocity = 10.f;
-        localPlayer->CharacterMovement->JumpOffJumpZFactor = 10.f;
-    }
-
-    if (tudongnhay) {
-        localPlayer->Jump();
-    }
-
-    if (IsFastDrop) {
-        if (localPlayer->ParachuteComponent) {
-
-            localPlayer->ParachuteComponent->CurrentFallSpeed = 8300.f;
-            localPlayer->ParachuteComponent->FreeFall_AcceFall = 25000.f;
-            localPlayer->ParachuteComponent->FreeFall_MaxFreeFallSpeed = 25000.f;
-            localPlayer->ParachuteComponent->FreeFall_AcceForward = 25000.f;
-            localPlayer->ParachuteComponent->FreeFall_MaxForwardExtraFallSpeed = 25000.f;
-
-            localPlayer->ParachuteComponent->Opened_AcceFall = 5000.f;
-            localPlayer->ParachuteComponent->Opened_MaxFreeFallSpeed = 5000.f;
-            localPlayer->ParachuteComponent->Opened_AcceForward = 5000.f;
-            localPlayer->ParachuteComponent->Opened_MaxForwardSpeed = 5000.f;
-            localPlayer->ParachuteComponent->Opened_MaxForwardExtraFallSpeed = 5000.f;
-
-            localPlayer->ParachuteComponent->AllowMaxDiatanceSqAtServer = 40000.f;
-            localPlayer->ParachuteComponent->MaxZAllowDistance = 40000.f;
-        }
-    }
-}
-
-
-if(据点){
-                                                          static float cnt = 0.0f;
-                                                          float r = cos(cnt) * .5f + .5f;
-                                                            float g = cos(cnt - 2.f * 3.14 / 3.f) * .5f + .5f;
-                                                            float b = cos(cnt - 4.f * 3.14 / 3.f) * .5f + .5f;
-                                                            if (cnt >= FLT_MAX) {
-                                                                cnt = 0.0f;
-                                                            } else {
-                                                                cnt += 0.01f;
-                                                            }
-                                                            
-                                                            memset(&ShootWeaponEntityComp->DeviationInfo, 0, sizeof(FSDeviation));
-                                                            memset(&ShootWeaponEntityComp->RecoilInfo, 0, sizeof(FSRecoilInfo));
-                                                            
-                                                            ShootWeaponEntityComp->ShotGunCenterPerc = 0.0f;
-                                                            ShootWeaponEntityComp->ShotGunVerticalSpread = 0.0f;
-                                                            ShootWeaponEntityComp->ShotGunHorizontalSpread = 0.0f;
-                                                            ShootWeaponEntityComp->GameDeviationFactor = 0.0f;
-                                                            ShootWeaponEntityComp->GameDeviationAccuracy = 0.0f;
-                                                            ShootWeaponEntityComp->CrossHairInitialSize = 0.0f;
-                                                            ShootWeaponEntityComp->CrossHairBurstSpeed = 0.0f;
-                                                            ShootWeaponEntityComp->CrossHairBurstIncreaseSpeed = 0.0f;
-                                                            ShootWeaponEntityComp->VehicleWeaponDeviationAngle = 0.0f;
-                                                            
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
 
-
-if(枪械变大){
-    auto WeaponManagerComponent = localPlayer->WeaponManagerComponent;
-    if (WeaponManagerComponent) {
-        auto Slot = WeaponManagerComponent->GetCurrentUsingPropSlot();
-        if ((int) Slot.GetValue() >= 1 && (int) Slot.GetValue() <= 3) {
-            auto CurrentWeaponReplicated = (ASTExtraShootWeapon *) WeaponManagerComponent->CurrentWeaponReplicated;
-            if (CurrentWeaponReplicated) {
-                auto ShootWeaponEntityComp = CurrentWeaponReplicated->ShootWeaponEntityComp;
-                auto ShootWeaponEffectComp = CurrentWeaponReplicated->ShootWeaponEffectComp;
-                if (ShootWeaponEntityComp && ShootWeaponEffectComp) {
-if (枪械变大) {
-    CurrentWeaponReplicated->RootComponent->RelativeScale3D.Y = Gun_Size;
-    CurrentWeaponReplicated->RootComponent->RelativeScale3D.Z = Gun_Size;
-    CurrentWeaponReplicated->RootComponent->RelativeScale3D.X = Gun_Size;
-                      }
-                 }
-             }
-         }
-     }
- }
 
                             int totalEnemies = 0, totalBots = 0;
                             std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
@@ -2662,7 +2003,6 @@ Pos.Y = (RadarY * 13);
     g_LocalPlayer = localPlayer;
     g_PlayerController = localPlayerController;
     g_LocalController = localPlayerController;
-    ApplyMemoryReferenceOptions(localPlayer, localPlayerController);
     UpdateAutoFire(localPlayer, localPlayerController);
     CaptureWorldEsp(localPlayer, localPlayerController);
         }

@@ -29,7 +29,7 @@
 #include "ini_rw.h"
 #include "menu.h"
 #import <sys/sysctl.h>
-#import "MirStarLuaSkins.h"
+#import "MirStarBypass.h"
 #import <sys/stat.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -55,39 +55,17 @@ extern bool textBorder;
 extern bool boneVisibleCheck, boneOnlyVisible, boneDimHidden, boneGlow;
 extern bool AimVisibleCheck, AimOnlyVisible, AimNoWallShot;
 extern bool hideHacker;
-extern bool Enable;
 extern bool 自动开火;
-extern float 追踪概率;
 extern bool ifismembotenable;
-extern bool MagicSDK;
-extern bool IsFastSwitch;
-extern bool IsFastDrop;
-extern bool chaynhanhv2;
-extern bool IsNocamerashake;
-extern bool IsNorecoil2;
-extern bool IsFastshoot;
-extern bool IsCrossHair;
-extern bool isSpinning;
-extern bool WideView;
-extern bool MemoryFastScope, MemoryZoom, MemoryDamage, MemoryRainbow, MemoryCrossSpin;
-extern float MemoryZoomFov;
-extern float MemoryRainbowSpeed, MemoryCrossSpinSpeed;
-extern bool HitX;
-extern int WideValue;
-extern float tocdoquay;
-extern float crosshairSizeSlider;
 
 extern float ESPMaxDistance;
 extern float globalHpAlphaF;
 extern int IsStyle;
 extern float AlertRadius;
 extern float strokeIntensity;
-extern float SilentAimMaxDistance;
+extern float AimMaxDistance;
 extern float Cross;
 extern float AimSmooth;
-extern float magicX;
-extern float magicY;
-extern float magicZ;
 
 extern ImU32 COLOR_Distance;
 extern ImColor bgColor;
@@ -104,9 +82,7 @@ namespace Settings {
         extern bool Tick;
         extern int AimMethod;
         extern std::atomic<int> TriggerMode;
-        extern bool MemoryAimbot;
-        extern bool SilentAim;
-        namespace SilentAimSettings {
+        namespace Options {
             extern bool AimKnocked;
             extern bool Highprecisiontracking;
             extern int Aimpositon;
@@ -130,7 +106,6 @@ namespace imgui {
     extern bool TeamID;
     extern bool Distance;
     extern bool EnemyCount;
-    extern bool Weapon;
     extern bool Bone;
     extern bool GameInfo;
     extern bool Alert360;
@@ -897,7 +872,7 @@ namespace CyberMenu {
         }
 
         float opacity() const {
-            if (page != 0 && page != 4)
+            if (page != 0 && page != 3)
                 return 1.f;
             const float t = ImClamp(age / .20f, 0.f, 1.f);
             const float fade = 1.f - (1.f - t) * (1.f - t);
@@ -1001,103 +976,6 @@ namespace CyberMenu {
 
      
      
-    static Reference& navigationTexture(int tab, bool selected) {
-        static Reference faces[5][2] = {};
-        static bool attempted[5][2] = {};
-        const int state = selected ? 1 : 0;
-        Reference& face = faces[tab][state];
-        if (attempted[tab][state])
-            return face;
-        attempted[tab][state] = true;
-        @autoreleasepool {
-            NSString* encoded = [[NSString alloc] initWithUTF8String:kCyberNavigation9230];
-            NSData* data = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
-            UIImage* source = data ? [UIImage imageWithData:data] : nil;
-            const CGRect crop = CGRectMake(49, 20 + tab * 150, 295, 139);
-            CGImageRef own = source.CGImage ? CGImageCreateWithImageInRect(source.CGImage, crop) : nullptr;
-            id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-            if (!own || !device) {
-                if (own)
-                    CGImageRelease(own);
-                return face;
-            }
-            MTKTextureLoader* loader = [[MTKTextureLoader alloc] initWithDevice:device];
-            NSDictionary* options = @{
-                MTKTextureLoaderOptionSRGB : @NO,
-                MTKTextureLoaderOptionOrigin : MTKTextureLoaderOriginTopLeft,
-                MTKTextureLoaderOptionTextureUsage : @(MTLTextureUsageShaderRead)
-            };
-            const size_t width = CGImageGetWidth(own), height = CGImageGetHeight(own);
-            face.w = (float)width;
-            face.h = (float)height;
-            const bool nativeState = (tab == 3) == selected;
-            if (nativeState)
-                face.texture = [loader newTextureWithCGImage:own options:options error:nil];
-            else {
-                CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-                auto pixels = [&](CGImageRef image, std::vector<uint8_t>& buffer) -> bool {
-                    buffer.resize(width * height * 4);
-                    CGContextRef context =
-                        space
-                            ? CGBitmapContextCreate(buffer.data(), width, height, 8, width * 4, space,
-                                                    kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
-                            : nullptr;
-                    if (!context)
-                        return false;
-                    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
-                    CGContextFlush(context);
-                    CGContextRelease(context);
-                    return true;
-                };
-                 
-                 
-                CGImageRef plate = CGImageCreateWithImageInRect(
-                    source.CGImage, CGRectMake(49, selected ? 470 : 20, 295, 139));
-                std::vector<uint8_t> foreground, composed;
-                if (plate && pixels(own, foreground) && pixels(plate, composed)) {
-                    for (size_t y = 0; y < height; ++y)
-                        for (size_t x = 0; x < width; ++x) {
-                            const bool body = x >= 23 && x < 270 && y >= 33 && y < 109;
-                            const bool tallIcon = x >= 23 && x < 106 && y >= 28 && y < 109;
-                            if (!body && !tallIcon)
-                                continue;
-                            const size_t offset = (y * width + x) * 4;
-                            uint8_t* pixel = composed.data() + offset;
-                            for (int k = 0; k < 4; ++k)
-                                pixel[k] = foreground[offset + k];
-                            if (!selected) {
-                                 
-                                 
-                                if (pixel[1] > pixel[0] + 6 || pixel[2] > pixel[0] + 6) {
-                                    const uint8_t neutral =
-                                        (uint8_t)(pixel[0] * .30f + pixel[1] * .52f + pixel[2] * .18f);
-                                    pixel[0] = pixel[1] = pixel[2] = neutral;
-                                }
-                            } else if (ImMax(pixel[0], ImMax(pixel[1], pixel[2])) > 110) {
-                                pixel[0] = (uint8_t)(pixel[0] * .95f);
-                                pixel[2] = (uint8_t)(pixel[2] * .96f);
-                            }
-                        }
-                    CGContextRef context =
-                        CGBitmapContextCreate(composed.data(), width, height, 8, width * 4, space,
-                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-                    CGImageRef result = context ? CGBitmapContextCreateImage(context) : nullptr;
-                    if (result) {
-                        face.texture = [loader newTextureWithCGImage:result options:options error:nil];
-                        CGImageRelease(result);
-                    }
-                    if (context)
-                        CGContextRelease(context);
-                }
-                if (plate)
-                    CGImageRelease(plate);
-                if (space)
-                    CGColorSpaceRelease(space);
-            }
-            CGImageRelease(own);
-        }
-        return face;
-    }
 
 // HMOOD__TG@i_8_f
 
@@ -1432,18 +1310,18 @@ namespace CyberMenu {
             c.dl->AddImage((__bridge ImTextureID)wolf.texture, c.p(468, 5), c.p(468 + w, 5 + h),
                            {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 255));
         }
-        const int safePages[] = {1, 2, 4};
+        const int safePages[] = {1, 2, 3};
         const char* safeLabels[] = {"Visuals", "Aimbot", "Settings"};
         const int safeGlyphs[] = {Eye, Target, Gear};
         // News is intentionally removed from both menu modes.
-        const int fullPages[] = {1, 2, 3, 4};
-        const char* fullLabels[] = {"Visuals", "Aimbot", "Memory", "Settings"};
-        const int fullGlyphs[] = {Eye, Target, MemoryChip, Gear};
-        const char* pageTitles[] = {"", "Visuals", "Aimbot", "Memory", "Settings"};
-        const int count = fullHackMode ? 4 : 3;
+        const int fullPages[] = {1, 2, 3};
+        const char* fullLabels[] = {"Visuals", "Aimbot", "Settings"};
+        const int fullGlyphs[] = {Eye, Target, Gear};
+        const char* pageTitles[] = {"", "Visuals", "Aimbot", "Settings"};
+        const int count = 3;
         const float y = 103.f, gap = 18.f, h = 50.f;
-        const float w = fullHackMode ? 220.f : 270.f;
-        const float x0 = fullHackMode ? 45.f : 152.f;
+        const float w = 300.f;
+        const float x0 = 52.f;
         for (int i = 0; i < count; ++i) {
             const int targetPage = fullHackMode ? fullPages[i] : safePages[i];
             const char* label = fullHackMode ? fullLabels[i] : safeLabels[i];
@@ -1460,7 +1338,7 @@ namespace CyberMenu {
         }
         c.dl->AddRect(c.p(20, 166), c.p(1004, 660), IM_COL32(255, 255, 255, 255),
                       17.f * c.scale, 0, 2.1f * c.scale);
-        c.text(43, 178, pageTitles[ImClamp(page, 0, 4)], 21.f, White, 300.f);
+        c.text(43, 178, pageTitles[ImClamp(page, 0, 3)], 21.f, White, 300.f);
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
     }
 
@@ -1482,45 +1360,6 @@ namespace CyberMenu {
         return clicked;
     }
 
-    static void navigation(const Canvas& c, int& page) {
-        if (!highQualityFrame().texture)
-            c.rect(52, 151, 185, 453, IM_COL32(8, 10, 13, 255));
-        const float dstY[] = {159, 247, 335, 423, 511};
-        const char* ids[] = {"##cyber_home", "##cyber_visual", "##cyber_aim", "##cyber_memory",
-                             "##cyber_settings"};
-        const char* labels[] = {"HOME", "ESP RADAR", "AIMBOT", "Memory", "SETTINGS"};
-         
-        for (int i = 0; i < 5; ++i)
-            if (hit(c, ids[i], 64, dstY[i], 166, 79))
-                page = i;
-        for (int i = 0; i < 5; ++i) {
-            const bool selected = page == i;
-            Reference& face = navigationTexture(i, selected);
-            if (face.texture) {
-                c.dl->AddImage((__bridge ImTextureID)face.texture, c.p(64, dstY[i]), c.p(230, dstY[i] + 79));
-                if (MenuLocale::language != 0) {
-                    const float left = 121.f, top = dstY[i] + 22.f, width = 101.f, height = 36.f;
-                    c.rect(left, top, width, height,
-                           selected ? IM_COL32(5, 17, 13, 255) : IM_COL32(11, 8, 12, 255), 2.f);
-                    c.dl->PushClipRect(c.p(left, top), c.p(left + width, top + height), true);
-                    for (int offset = -36; offset < 110; offset += 5)
-                        c.line(left + offset, top + height, left + offset + height, top,
-                               IM_COL32(48, 53, 54, 32), .7f);
-                    c.dl->PopClipRect();
-                    c.text(left + 4.f, top + 6.f, labels[i], 18.f, selected ? Green : White, width - 8.f);
-                }
-            } else {
-                panel(c, 64, dstY[i], 166, 79, selected ? Green : Red);
-                c.dl->AddRect(c.p(66, dstY[i] + 3), c.p(228, dstY[i] + 76),
-                              selected ? IM_COL32(78, 99, 94, 255) : Red, 7 * c.scale, 0, 2 * c.scale);
-                if (selected) {
-                    c.rect(64, dstY[i] + 7, 3, 65, Cyan, 1);
-                    c.rect(125, dstY[i] + 68, 42, 3, Green, 1);
-                }
-                c.text(80, dstY[i] + 26, labels[i], 22, selected ? Green : White, 142);
-            }
-        }
-    }
 
 // HMOOD__TG@i_8_f
 
@@ -1939,13 +1778,12 @@ namespace CyberMenu {
         };
         Row left[] = {{"PLAYER ESP", "##v_esp", &imgui::ESP, "ESP", 0},
                       {"DRAW NAMES", "##v_names", &imgui::Name, "NAME", NameCard},
-                      {"DRAW WEAPON", "##v_weapon", &imgui::Weapon, "WEAPON", Question},
                       {"GAME INFO", "##v_info", &imgui::GameInfo, "GAME_INFO", Information},
                       {"DRAW DISTANCE", "##v_distance", &imgui::Distance, "DISTANCE", 6},
                       {"DRAW HEALTH", "##v_health", &imgui::Health, "HEALTH", Health},
                       {"360 ALERT", "##v_360", &imgui::Alert360, "ALERT_360", Compass},
                       {"SNAP LINES", "##v_lines", &imgui::Line, "LINE", 7}};
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 7; ++i) {
             if (toggle(c, left[i].label, left[i].id, left[i].value, 282, 215 + i * 37.f, 329, left[i].glyph))
                 configManager::putBoolean(config, "ESP", left[i].key, *left[i].value);
         }
@@ -2001,26 +1839,23 @@ namespace CyberMenu {
 
 
     static void saveAimSettings() {
-        Settings::Aimbot::SilentAim = Enable;
         configManager::putBoolean(config, "AIMBOT", "ENABLED", Settings::Aimbot::Tick);
-        configManager::putBoolean(config, "AIMBOT", "SILENT_AIM", Enable);
         configManager::putBoolean(config, "AIMBOT", "AUTOFIRE", 自动开火);
         configManager::putInteger(config, "AIMBOT", "MODE", Settings::Aimbot::AimMethod);
-        configManager::putBoolean(config, "AIMBOT", "AIM_LINE", Settings::Aimbot::SilentAimSettings::AimingLine);
+        configManager::putBoolean(config, "AIMBOT", "AIM_LINE", Settings::Aimbot::Options::AimingLine);
         configManager::putBoolean(config, "AIMBOT", "VISCHECK", Settings::isVisibilityCheck);
         configManager::putBoolean(config, "AIMBOT", "AIM_VISCHECK", AimVisibleCheck);
         configManager::putBoolean(config, "AIMBOT", "AIM_ONLYVIS", AimOnlyVisible);
         configManager::putBoolean(config, "AIMBOT", "AIM_NOWALL", AimNoWallShot);
-        configManager::putBoolean(config, "AIMBOT", "IGNOREBOTS", Settings::Aimbot::SilentAimSettings::Highprecisiontracking);
-        configManager::putBoolean(config, "AIMBOT", "IGNOREKNOCKED", Settings::Aimbot::SilentAimSettings::AimKnocked);
-        configManager::putBoolean(config, "AIMBOT", "SHOWFOV", Settings::Aimbot::SilentAimSettings::EnableFov);
-        configManager::putBoolean(config, "AIMBOT", "PREDICTION", Settings::Aimbot::SilentAimSettings::Prediction);
-        configManager::putInteger(config, "AIMBOT", "TARGET", Settings::Aimbot::SilentAimSettings::Aimpositon);
+        configManager::putBoolean(config, "AIMBOT", "IGNOREBOTS", Settings::Aimbot::Options::Highprecisiontracking);
+        configManager::putBoolean(config, "AIMBOT", "IGNOREKNOCKED", Settings::Aimbot::Options::AimKnocked);
+        configManager::putBoolean(config, "AIMBOT", "SHOWFOV", Settings::Aimbot::Options::EnableFov);
+        configManager::putBoolean(config, "AIMBOT", "PREDICTION", Settings::Aimbot::Options::Prediction);
+        configManager::putInteger(config, "AIMBOT", "TARGET", Settings::Aimbot::Options::Aimpositon);
         configManager::putFloat(config, "AIMBOT", "FOV", Cross);
-        configManager::putFloat(config, "AIMBOT", "SILENT_DISTANCE", SilentAimMaxDistance);
+        configManager::putFloat(config, "AIMBOT", "DISTANCE_MAX", AimMaxDistance);
         configManager::putFloat(config, "AIMBOT", "SPEED", AimSmooth);
-        configManager::putFloat(config, "AIMBOT", "MAX_STEP", Settings::Aimbot::SilentAimSettings::MaxStepDeg);
-        configManager::putFloat(config, "AIMBOT", "HITPROB", 追踪概率);
+        configManager::putFloat(config, "AIMBOT", "MAX_STEP", Settings::Aimbot::Options::MaxStepDeg);
     }
 
     static void applyAimPreset(int mode) {
@@ -2029,14 +1864,13 @@ namespace CyberMenu {
             const bool safe = mode == 0;
             Cross = safe ? 80.f : 150.f;
             AimSmooth = safe ? 18.f : 8.f;
-            SilentAimMaxDistance = safe ? 180.f : 250.f;
-            Settings::Aimbot::SilentAimSettings::MaxStepDeg = safe ? 1.5f : 4.f;
-            Settings::Aimbot::SilentAimSettings::Aimpositon = safe ? 1 : 4;
-            Settings::Aimbot::SilentAimSettings::AimKnocked = true;
-            Settings::Aimbot::SilentAimSettings::Highprecisiontracking = safe;
-            Settings::Aimbot::SilentAimSettings::Prediction = true;
+            AimMaxDistance = safe ? 180.f : 250.f;
+            Settings::Aimbot::Options::MaxStepDeg = safe ? 1.5f : 4.f;
+            Settings::Aimbot::Options::Aimpositon = safe ? 1 : 4;
+            Settings::Aimbot::Options::AimKnocked = true;
+            Settings::Aimbot::Options::Highprecisiontracking = safe;
+            Settings::Aimbot::Options::Prediction = true;
             Settings::isVisibilityCheck = true;
-            if (safe) Enable = false;
         }
         saveAimSettings();
     }
@@ -2056,28 +1890,21 @@ namespace CyberMenu {
         };
         Row rows[] = {
             {"Aimbot", "##a_enable", &Settings::Aimbot::Tick, Target},
-            {"Silent Aim", "##a_silent", &Enable, Wand},
-            {"Macro", "##a_macro", nullptr, Bolt},
-            {"Aim Line", "##a_line", &Settings::Aimbot::SilentAimSettings::AimingLine, List},
+            {"Aim Line", "##a_line", &Settings::Aimbot::Options::AimingLine, List},
             {"Auto Fire", "##a_auto", &自动开火, Flame},
             {"Visibility Check", "##a_vis", &Settings::isVisibilityCheck, Shield},
-            {"Ignore Bots", "##a_bot", &Settings::Aimbot::SilentAimSettings::Highprecisiontracking, Robot},
-            {"Ignore Knocked", "##a_knock", &Settings::Aimbot::SilentAimSettings::AimKnocked, Skull},
-            {"Enable FOV", "##a_fov", &Settings::Aimbot::SilentAimSettings::EnableFov, Fov},
-            {"Prediction", "##a_prediction", &Settings::Aimbot::SilentAimSettings::Prediction, PaperPlane}
+            {"Ignore Bots", "##a_bot", &Settings::Aimbot::Options::Highprecisiontracking, Robot},
+            {"Ignore Knocked", "##a_knock", &Settings::Aimbot::Options::AimKnocked, Skull},
+            {"Enable FOV", "##a_fov", &Settings::Aimbot::Options::EnableFov, Fov},
+            {"Prediction", "##a_prediction", &Settings::Aimbot::Options::Prediction, PaperPlane}
         };
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < 8; ++i) {
             Row& row = rows[i];
-            if (i == 1 && !fullHackMode) continue;
-            const bool available = row.value && (i != 1 || (Settings::Aimbot::Tick && Settings::Aimbot::AimMethod != 0)) &&
-                                   (i != 4 || Settings::Aimbot::Tick);
+            const bool available = row.value && (i != 2 || Settings::Aimbot::Tick);
             if (toggle(c, row.name, row.id, row.value ? row.value : &absent, 287, 201 + i * 37.f,
                        289, row.glyph, available,
-                       i == 1 ? "Enable Aimbot and select RISK or CUSTOM to use Silent Aim"
-                              : i == 4 ? "Enable Aimbot first" : "Not available in the current project")) {
-                if (i == 0 && !Settings::Aimbot::Tick) { Enable = false; 自动开火 = false; }
-                if (i == 5 || i == 6 || i == 7 || i == 9)
-                    Settings::Aimbot::AimMethod = 2;
+                       i == 2 ? "Enable Aimbot first" : "Not available in the current project")) {
+                if (i == 0 && !Settings::Aimbot::Tick) { 自动开火 = false; }
                 saveAimSettings();
             }
         }
@@ -2092,7 +1919,7 @@ namespace CyberMenu {
         icon(c, Target, 615, 262, 20);
         c.text(643, 261, "Aim Target", 19, White, 119);
         const char* bones[] = {"Head", "Neck", "Body", "Pelvis", "Auto"};
-        if (combo(c, "##cyber_bone", &Settings::Aimbot::SilentAimSettings::Aimpositon, bones, 5,
+        if (combo(c, "##cyber_bone", &Settings::Aimbot::Options::Aimpositon, bones, 5,
                   785, 256, 169)) {
             Settings::Aimbot::AimMethod = 2;
             saveAimSettings();
@@ -2115,23 +1942,19 @@ namespace CyberMenu {
             c.text(x, y, triggers[i], 18, selected ? White : Muted, 126);
         }
         const bool enabled = Settings::Aimbot::Tick;
-        bool changed = slider(c, "##a_radius", "FOV", &Cross, 30, 300, 603, 365, 365, Target, enabled && !Enable, "FOV applies to camera aim");
-        changed = slider(c, "##a_range", "Distance", &SilentAimMaxDistance, 50, 355,
+        bool changed = slider(c, "##a_radius", "FOV", &Cross, 30, 300, 603, 365, 365, Target, enabled, "FOV applies to camera aim");
+        changed = slider(c, "##a_range", "Distance", &AimMaxDistance, 50, 355,
                          603, 411, 365, PaperPlane, enabled) || changed;
         changed = slider(c, "##a_speed", "Aim Speed", &AimSmooth, 2, 30,
-                         603, 457, 365, Gauge, enabled && !Enable, "Disable Silent Aim to adjust camera movement") || changed;
+                         603, 457, 365, Gauge, enabled, "Aim speed applies to camera movement") || changed;
         if (changed) {
             Settings::Aimbot::AimMethod = 2;
             saveAimSettings();
         }
-        if (fullHackMode && slider(c, "##a_probability", "Hit Probability", &追踪概率, 0, 100,
-                                   603, 503, 365, Percent, enabled && Enable,
-                                   "Enable Silent Aim to adjust hit probability"))
-            saveAimSettings();
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
         if (ImGui::BeginPopup("Aim options")) {
-            ImGui::BeginDisabled(!enabled || Enable);
-            if (MenuLocale::sliderFloat("Max step", &Settings::Aimbot::SilentAimSettings::MaxStepDeg,
+            ImGui::BeginDisabled(!enabled);
+            if (MenuLocale::sliderFloat("Max step", &Settings::Aimbot::Options::MaxStepDeg,
                                         .3f, 8.f, "%.1f deg"))
                 Settings::Aimbot::AimMethod = 2;
             if (ImGui::IsItemDeactivatedAfterEdit()) saveAimSettings();
@@ -2140,149 +1963,6 @@ namespace CyberMenu {
             if (ImGui::Checkbox("Aim only visible body part", &AimVisibleCheck)) saveAimSettings();
             if (ImGui::Checkbox("Skip enemies fully behind cover", &AimOnlyVisible)) saveAimSettings();
             if (ImGui::Checkbox("Never shoot through walls", &AimNoWallShot)) saveAimSettings();
-            if (MagicSDK) {
-                ImGui::BeginDisabled();
-                MenuLocale::sliderFloat("Magic X", &magicX, 0, 500);
-                MenuLocale::sliderFloat("Magic Y", &magicY, 0, 500);
-                MenuLocale::sliderFloat("Magic Z", &magicZ, 0, 500);
-                ImGui::EndDisabled();
-            }
-            ImGui::EndPopup();
-        }
-        ImGui::PopStyleVar();
-    }
-
-// HMOOD__TG@i_8_f
-
-    static void memory(const Canvas& c) {
-        static bool absent = false;
-        struct Row {
-            const char* label;
-            const char* id;
-            bool* value;
-            int glyph;
-            const char* key;
-        };
-        Row left[] = {{"Auto Tap", "##m_tap", nullptr, Flame, nullptr},
-                      {"Fast Shoot", "##m_shoot", &IsFastshoot, Bolt, "FASTSHOOT"},
-                      {"Fast Scope", "##m_scope", &MemoryFastScope, Eye, "FASTSCOPE"},
-                      {"Fast Gun", "##m_switch", &IsFastSwitch, Target, "FASTSWITCH"},
-                      {"Spin", "##m_spin", &isSpinning, Reset, "SPIN"},
-                      {"Zoom", "##m_zoom", &MemoryZoom, Fov, "ZOOM"},
-                      {"iPad", "##m_ipad", &WideView, Phone, nullptr}};
-        Row right[] = {{"No Recoil", "##m_recoil", &IsNorecoil2, Shield, "NORECOIL2"},
-                       {"No Shake", "##m_shake", &IsNocamerashake, Box, "NOCAMERASHAKE"},
-                       {"HitX", "##m_hitx", &HitX, Target, "HITX"},
-                       {"Damage", "##m_damage", &MemoryDamage, Health, "DAMAGE"},
-                       {"Small Cross", "##m_crosshair", &IsCrossHair, Target, "SMALLCROSS"},
-                       {"Rainbow", "##m_rainbow", &MemoryRainbow, Wand, "RAINBOW"},
-                       {"Cross Spin", "##m_cross_spin", &MemoryCrossSpin, Reset, "CROSSSPIN"}};
-        for (int column = 0; column < 2; ++column)
-            for (int i = 0; i < 7; ++i) {
-                Row& r = column ? right[i] : left[i];
-                const bool changed =
-                    toggle(c, r.label, r.id, r.value ? r.value : &absent, column ? 638.f : 287.f,
-                           164 + i * 37.f, 315.f, r.glyph, r.value != nullptr);
-                if (changed && r.key)
-                    configManager::putBoolean(config, "MEMORY", r.key, *r.value);
-                if (changed && r.value == &WideView)
-                    configManager::putBoolean(config, "SETTINGS", "IPADVIEW", WideView);
-            }
-         
-       if (toggle(c, "LuaSkins RISKBAN", "##memory_luaskins", &LuaSkinsEnabled,
-                   287.f, 480.f, 315.f, Wand)) {
-            [NSUserDefaults.standardUserDefaults setBool:LuaSkinsEnabled forKey:@"HMOODLuaSkins"];
-            [NSUserDefaults.standardUserDefaults synchronize];
-            MirStarLuaSkinsOnEnabledChanged();
-            if (LuaSkinsEnabled)
-                MirStarLuaSkinsSyncSettings();
-            HMOODRestartGame();
-        }
-
-        // Ручной запуск самого bypass-кода (без перезапуска игры).
-        // Показывает текущее состояние: не запускали / применён / ошибка / нет Lua,
-        // а после прогона — сколько патчей реально легло.
-        {
-            const int bypassState = MirStarLuaSkinsBypassState();
-            int nApplied = 0, nFailed = 0, nModules = 0, nTables = 0, nRuns = 0;
-            const char* firstErr = nullptr;
-            const bool haveStats = MirStarLuaSkinsGetBypassStats(&nApplied, &nFailed, &nModules,
-                                                                &nTables, &nRuns, &firstErr);
-            panel(c, 287.f, 520.f, 279.f, 36.f);
-            icon(c, Wand, 291.f, 526.f, 23,
-                 bypassState == 1 ? (nFailed > 0 ? IM_COL32(255, 200, 70, 255)
-                                                 : IM_COL32(70, 220, 120, 255))
-                                  : bypassState == 2 ? IM_COL32(255, 70, 70, 255)
-                                                     : Red);
-            static char bypassLabel[64];
-            if (bypassState == 1) {
-                if (haveStats && nApplied > 0)
-                    snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: %d PATCHES", nApplied);
-                else
-                    snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: APPLIED");
-            } else if (bypassState == 2) {
-                snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: FAILED");
-            } else if (bypassState == 3) {
-                snprintf(bypassLabel, sizeof(bypassLabel), "BYPASS: NO LUA");
-            } else {
-                snprintf(bypassLabel, sizeof(bypassLabel), "LuaSkins BYPASS");
-            }
-            c.text(324.f, 526.f, bypassLabel, 21, White, 200.f);
-
-            static char bypassTip[320];
-            if (haveStats)
-                snprintf(bypassTip, sizeof(bypassTip),
-                         "Run the built-in bypass Lua now · applied %d · failed %d · modules %d · tables %d · runs %d%s%s",
-                         nApplied, nFailed, nModules, nTables, nRuns,
-                         firstErr ? " · err: " : "", firstErr ? firstErr : "");
-            else
-                snprintf(bypassTip, sizeof(bypassTip),
-                         "Run the built-in bypass Lua now · not run yet");
-            if (hit(c, "##memory_bypass_run", 287.f, 520.f, 279.f, 36.f, true, bypassTip))
-                notifyFeature("LuaSkins BYPASS", Wand, MirStarLuaSkinsRunBypass());
-        }
-        
-        if (WideView) {
-            float view = (float)WideValue;
-            const bool committed = slider(c, "##ipad_view_inline", "Wide", &view, 80.f, 160.f,
-                                           287, 430, 315, Phone);
-            WideValue = ImClamp((int)std::lround(view), 80, 160);
-            if (committed) configManager::putInteger(config, "SETTINGS", "TPP", WideValue);
-        }
-        float rightY = 430.f;
-        if (IsCrossHair) {
-            if (slider(c, "##memory_cross_size", "Cross Size", &crosshairSizeSlider, 0.f, 20.f,
-                       638, rightY, 315, Target))
-                configManager::putFloat(config, "MEMORY", "CROSSSIZE", crosshairSizeSlider);
-            rightY += 48.f;
-        }
-        if (MemoryRainbow) {
-            if (slider(c, "##memory_rainbow_speed", "Rainbow", &MemoryRainbowSpeed, .1f, 2.4f,
-                       638, rightY, 315, Wand))
-                configManager::putFloat(config, "MEMORY", "RAINBOW_SPEED", MemoryRainbowSpeed);
-            rightY += 48.f;
-        }
-        if (MemoryCrossSpin) {
-            if (slider(c, "##memory_cross_spin_speed", "Spin Speed", &MemoryCrossSpinSpeed, 0.f, 180.f,
-                       638, rightY, 315, Reset))
-                configManager::putFloat(config, "MEMORY", "CROSSSPIN_SPEED", MemoryCrossSpinSpeed);
-        }
-        icon(c, Gear, 576, 556, 18, Muted);
-        if (hit(c, "##memory_more", 564, 545, 38, 38, true, "More memory options"))
-            ImGui::OpenPopup("Memory options");
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
-        if (ImGui::BeginPopup("Memory options")) {
-            if (MemoryZoom) {
-                MenuLocale::sliderFloat("Zoom", &MemoryZoomFov, 20.f, 90.f, "%.0f deg");
-                if (ImGui::IsItemDeactivatedAfterEdit())
-                    configManager::putFloat(config, "MEMORY", "ZOOM_FOV", MemoryZoomFov);
-            }
-            if (featureCheckbox("Fast Drop", &IsFastDrop, Bolt))
-                configManager::putBoolean(config, "MEMORY", "FASTDROP", IsFastDrop);
-            if (featureCheckbox("Super Run", &chaynhanhv2, Player))
-                configManager::putBoolean(config, "MEMORY", "SUPERRUN", chaynhanhv2);
-            if (MenuLocale::sliderFloat("Spin speed", &tocdoquay, 0.f, 30.f, "%.1f"))
-                configManager::putFloat(config, "MEMORY", "SPINSPEED", tocdoquay);
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar();
@@ -2316,14 +1996,7 @@ namespace CyberMenu {
         if (hit(c, "##fullhack_mode_toggle", 644, 302, 313, 38, true,
                 fullHackMode ? "Return to Safe Mode" : "Show all menu sections")) {
             fullHackMode = !fullHackMode;
-            if (fullHackMode) {
-                page = 3; // Open Memory immediately; all four tabs become visible.
-            } else {
-                page = 4;
-                Enable = false;
-                Settings::Aimbot::SilentAim = false;
-                saveAimSettings();
-            }
+            page = 3;
         }
         icon(c, Gauge, 295, 389, 19, Cyan);
         c.text(325, 387, "RAM BOOSTER", 18, Cyan, 265);
@@ -2338,14 +2011,6 @@ namespace CyberMenu {
         char fps[32];
         snprintf(fps, sizeof(fps), "%.0f FPS", st.fps);
         c.text(315, 500, fps, 17, White, 105);
-        panel(c, 440, 489, 151, 39);
-        icon(c, 7, 452, 499, 18);
-        c.text(482, 500, "PURGE", 16, Muted, 100);
-        hit(c, "##purge_absent", 440, 489, 151, 39, false,
-            "The current project has no memory purge operation");
-        panel(c, 294, 535, 297, 30);
-        c.text(315, 542, "AUTO-CLEAN: OFF", 16, Muted, 265);
-        hit(c, "##clean_absent", 294, 535, 297, 30, false, "Automatic cleaning is not configured");
         icon(c, Gear, 645, 389, 19);
         c.text(676, 387, "Preferences", 18, Red, 276);
         panel(c, 644, 424, 313, 40);
@@ -2431,16 +2096,7 @@ namespace CyberMenu {
             Canvas c{ImGui::GetWindowDrawList(), ImGui::GetWindowPos(), scale};
             ImGui::SetWindowFontScale(ImClamp(scale * 1.5f, .7f, 1.5f));
             static int page = 1;
-            static bool safeModeApplied = false;
-            if (!safeModeApplied) {
-                safeModeApplied = true;
-                if (!fullHackMode && Enable) {
-                    Enable = false;
-                    Settings::Aimbot::SilentAim = false;
-                    saveAimSettings();
-                }
-            }
-            if (!fullHackMode && page != 1 && page != 2 && page != 4) page = 1;
+            if (!fullHackMode && page != 1 && page != 2 && page != 3) page = 1;
             motion.update(page);
             frame(c, page);
             Settings::Tab = page;
@@ -2464,8 +2120,6 @@ namespace CyberMenu {
                 aim(content);
                 break;
             case 3:
-                memory(content);
-                break;
             default:
                 settings(content, page);
                 break;
@@ -2503,19 +2157,6 @@ void RenderMenu() {
         return;
     }
     WOLFSetLicenseInputVisible(NO);
-
-    static bool luaSkinsStateLoaded = false;
-    if (!luaSkinsStateLoaded) {
-        luaSkinsStateLoaded = true;
-        NSNumber* stored = [NSUserDefaults.standardUserDefaults objectForKey:@"HMOODLuaSkins"];
-        const bool desired = stored ? stored.boolValue : false;
-        if (desired != LuaSkinsEnabled) {
-            LuaSkinsEnabled = desired;
-            MirStarLuaSkinsOnEnabledChanged();
-            if (LuaSkinsEnabled)
-                MirStarLuaSkinsSyncSettings();
-        }
-    }
 
     MenuLocale::beginFrame();
     CGFloat x =
