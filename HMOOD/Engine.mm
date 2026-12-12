@@ -2070,7 +2070,6 @@ localPlayerController->bUseAntiDataReportFilter = 0;
 localPlayerController->bUseAntiDataReportFilterNew = 0;
 localPlayerController->bUseAntiDataReportFilterCheck = 0;
 localPlayerController->LastReportAntiDataTime = 0;
-localPlayerController->RPC_ClientCoronaLab = 0;
 localPlayerController->bEnableDSErrorLogReport = 0;
 
 if (auto Secury = localPlayer->SecuryComponent) {
