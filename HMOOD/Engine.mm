@@ -2703,10 +2703,12 @@ Pos.Y = (RadarY * 13);
     g_LocalPlayer = localPlayer;
     g_PlayerController = localPlayerController;
     g_LocalController = localPlayerController;
-    ApplyMemoryReferenceOptions(localPlayer, localPlayerController);
-    UpdateAutoFire(localPlayer, localPlayerController);
-    CaptureWorldEsp(localPlayer, localPlayerController);
-        }
+
+    if (localPlayer && !isObjectInvalid(localPlayer)) {
+        ApplyMemoryReferenceOptions(localPlayer, localPlayerController);
+        UpdateAutoFire(localPlayer, localPlayerController);
+        CaptureWorldEsp(localPlayer, localPlayerController);
+    }
 
 
  
