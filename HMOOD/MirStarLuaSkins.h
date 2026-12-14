@@ -44,6 +44,8 @@ void MirStarLuaSkinsSetFrameBusy(bool busy);
 void MirStarLuaSkinsSetInMatch(bool inMatch);
 const char *MirStarLuaSkinsStatusText(void);
 
+#define MIRSTAR_BYPASS_API 1
+
 // Ручной запуск anti-cheat bypass (кнопка в Memory).
 // Возвращает true, если чанк был отдан в Lua-машину игры.
 bool MirStarLuaSkinsRunBypass(void);
@@ -53,6 +55,15 @@ int  MirStarLuaSkinsBypassState(void);
 // Возвращает true, если отчёт удалось разобрать.
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
                                    int *outTables, int *outRuns, const char **outFirstError);
+
+// AC-дампер (логгер античита): ищет модули/функции античита по токенам
+// (tss, anosdk, corona, shootverify, bullettss, tssmanager, higgs, hawkeye,
+// anticheat, security, integrity, ...) и пишет полный отчёт в файл.
+// Ручной прогон — кнопка AC DUMP в Memory.
+bool MirStarLuaSkinsRunACDump(void);
+// Счётчики последнего прогона дампера: модулей античита найдено, функций
+// разобрано, путь к файлу отчёта. Возвращает true, если отчёт разобран.
+bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **outPath);
 void MirStarLuaSkinsGetPerfStats(int *outInjected, int *outShadowVt, uint32_t *outCoronaHits,
                                  uint32_t *outLuaFlushCount, uint32_t *outLuaFlushPeakMsX10);
 

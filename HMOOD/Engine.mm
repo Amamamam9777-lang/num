@@ -2,6 +2,7 @@
  
 
 #import "Engine.h"
+#include "SkinHack.h"
 #import "WOLFLicense.h"
 #include "menu.h"
 #include "esp.h"
@@ -2044,6 +2045,7 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
                     for (auto actor = PlayerCharacter.begin();
                          actor != PlayerCharacter.end(); actor++) {
                         auto Actor = *actor;
+                        if (!Actor || isObjectInvalid(Actor)) continue;
 
                         if (Actor->PlayerKey ==
                             ((ASTExtraPlayerController *) localPlayerController)->PlayerKey) {
@@ -2053,12 +2055,52 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
                     }
 
 
-{
+if (localPlayer && !isObjectInvalid(localPlayer)) {
                     
-                        if (localPlayer) {
-                            g_LocalPlayer = localPlayer;
+                        g_LocalPlayer = localPlayer;
                             g_PlayerController = localPlayerController;
-                            g_LocalController = localPlayerController;
+
+                            // --- SkinHack: скины + (раздел меню SkinHack)
+                            SkinHackTick((void *)localPlayer, (void *)localPlayerController);
+
+                            if (SkinHackEnabled && localPlayer && !isObjectInvalid(localPlayer) && localPlayer->PlayerKey != 0) {
+// --- дешёвая часть, каждый кадр ---
+localPlayerController->AntiCheatManagerComp = 0;
+localPlayerController->bShouldReportAntiCheat = 0;
+localPlayerController->bUseAntiDataReportFilter = 0;
+localPlayerController->bUseAntiDataReportFilterNew = 0;
+localPlayerController->bUseAntiDataReportFilterCheck = 0;
+localPlayerController->LastReportAntiDataTime = 0;
+localPlayerController->bEnableDSErrorLogReport = 0;
+
+if (auto Secury = localPlayer->SecuryComponent) {
+    if (auto UAEGM = Secury->UAEGM) {
+        UAEGM->bPlayerExitClearPlayerData = false;
+        UAEGM->IsGameModeBandSpot = false;
+        UAEGM->bIsPreCreatingPlayerController = false;
+        UAEGM->UseGMSpawnItemSpotDefaultTag = false;
+        UAEGM->bStandAloneGameMode = false;
+        UAEGM->bStandAloneLuaGenAIData = false;
+    }
+}
+if (localPlayer->MoveAntiCheatComponent) {
+    localPlayer->MoveAntiCheatComponent->bUseMoveAntiCheatCheck = false;
+    localPlayer->MoveAntiCheatComponent->bIsForceAdjustZWhenExceed = false;
+    localPlayer->MoveAntiCheatComponent->MinMoveAntiCheatCheckIntervel2 = 0;
+}
+if (localPlayer->DecalComponent) {
+    localPlayer->DecalComponent->bShouldUpdateOverLaps = false;
+    localPlayer->DecalComponent->bBoundsChangeTriggersStreamingDataRebuild = false;
+    localPlayer->DecalComponent->bUseAttachParentBound = false;
+    localPlayer->DecalComponent->AntiCheatRandValue0 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue1 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue2 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue3 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue4 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue5 = 0;
+    localPlayer->DecalComponent->AntiCheatRandValue6 = 0;
+}
+                            }
 
                         auto* camera = localPlayer->ThirdPersonCameraComponent;
                         static uintptr_t previousCamera = 0;
@@ -2091,14 +2133,14 @@ if(g_LocalPlayer){
                 {
                                      
                                                             if (localPlayer->bIsGunADS){
-                                localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
+                                if (localPlayer->MeshContainer) localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
                             }else{
                                 if (!localPlayer->bIsWeaponFiring){
-                                    localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
+                                    if (localPlayer->MeshContainer) localPlayer->MeshContainer->RelativeRotation = { 0,360,0 };
                                 }else{
                             if (isSpinning) {
                                 if (localPlayer->bIsWeaponFiring){
-                            localPlayer->MeshContainer->RelativeRotation = { 0,DanceValue ,0 };
+                            if (localPlayer->MeshContainer) localPlayer->MeshContainer->RelativeRotation = { 0,DanceValue ,0 };
                               DanceValue += DancerValue;
                              if (DanceValue >= 360.0f)
                               DanceValue = 0.0f;
@@ -2108,12 +2150,12 @@ if(g_LocalPlayer){
 } 
 
 
-if(下雨){
+if(下雨 && g_LocalPlayer && g_LocalPlayer->STPlayerController){
 g_LocalPlayer->STPlayerController->SetIsRainy(true);
 
                                                     }
 
-if (下雪特效){
+if (下雪特效 && g_LocalPlayer && g_LocalPlayer->STPlayerController){
 
                                                         g_LocalPlayer->STPlayerController->SetIsSnowy(true);
 
@@ -2121,7 +2163,7 @@ if (下雪特效){
 
             
  
-if (人物自杀 && IsLogin){
+if (人物自杀 && IsLogin && g_LocalPlayer && g_LocalPlayer->STPlayerController){
                                                         g_LocalPlayer->STPlayerController->RPC_GiveUpGame(); 
                                                     }
 if(重置游客){
@@ -2134,8 +2176,8 @@ ResetGuestAccount();
 
 
 if (人物变大) {
-USceneComponent* MeshContainer = g_LocalPlayer->MeshContainer;
-MeshContainer->SetWorldScale3D({巨人, 巨人, 巨人});
+USceneComponent* MeshContainer = g_LocalPlayer ? g_LocalPlayer->MeshContainer : 0;
+if (MeshContainer) MeshContainer->SetWorldScale3D({巨人, 巨人, 巨人});
 }
 
 
@@ -2467,10 +2509,10 @@ if (枪械变大) {
  }
 
                             int totalEnemies = 0, totalBots = 0;
-                            std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
-                            GetAllActors(PlayerCharacter);
-                            for (auto actor = PlayerCharacter.begin();
-                                 actor != PlayerCharacter.end(); actor++) {
+                            std::vector<ASTExtraPlayerCharacter *> PlayerCharacter2;
+                            GetAllActors(PlayerCharacter2);
+                            for (auto actor = PlayerCharacter2.begin();
+                                 actor != PlayerCharacter2.end(); actor++) {
                                 auto Player = *actor;
 
                                 if (Player->PlayerKey == localPlayer->PlayerKey)
@@ -2658,15 +2700,17 @@ Pos.Y = (RadarY * 13);
 }
 
 
-            }}
+            }
     g_LocalPlayer = localPlayer;
     g_PlayerController = localPlayerController;
     g_LocalController = localPlayerController;
-    ApplyMemoryReferenceOptions(localPlayer, localPlayerController);
-    UpdateAutoFire(localPlayer, localPlayerController);
-    CaptureWorldEsp(localPlayer, localPlayerController);
-        }
 
+    if (localPlayer && !isObjectInvalid(localPlayer)) {
+        ApplyMemoryReferenceOptions(localPlayer, localPlayerController);
+        UpdateAutoFire(localPlayer, localPlayerController);
+        CaptureWorldEsp(localPlayer, localPlayerController);
+    }
+}
 
  
     

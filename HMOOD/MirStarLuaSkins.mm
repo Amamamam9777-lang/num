@@ -49,6 +49,13 @@ void MirStarLuaSkinsSetInMatch(bool inMatch) { (void)inMatch; }
 const char *MirStarLuaSkinsStatusText(void) { return "Skins Disabled"; }
 bool MirStarLuaSkinsRunBypass(void) { return false; }
 int  MirStarLuaSkinsBypassState(void) { return 0; }
+bool MirStarLuaSkinsRunACDump(void) { return false; }
+bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **outPath) {
+    if (outModules) *outModules = 0;
+    if (outFuncs) *outFuncs = 0;
+    if (outPath) *outPath = nullptr;
+    return false;
+}
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
                                    int *outTables, int *outRuns, const char **outFirstError) {
     if (outApplied) *outApplied = 0;
@@ -10608,6 +10615,624 @@ local function isSecurityMethod(k)
     return true
 end
 
+-- ============================================================================
+-- AC LOGGER / DUMPER v1 — находит и полностью раздевает модули античита
+-- ============================================================================
+-- Что делает:
+--   * обходит package.loaded, _G, slua и вложенные реестры (module/loaded/
+--     cache/regist/subsystem/manager/security/logic/game/client);
+--   * находит модули античита по токенам (tss, anosdk, corona, shootverify,
+--     bullettss, tssmanager, higgs, hawkeye, anticheat, security, integrity,
+--     verify, detect, ban, punish, inspect, patrol, report, tlog, telemetry,
+--     crashsight, bugly, beacon, gokuba, emulator, mprotect, ptrace, md5,
+--     hash, pak, signature, avatarcheck, memoryscan, sdk ...);
+--   * по каждому модулю печатает ПОЛНОЕ имя, все функции (имя, файл, строки,
+--     число аргументов, upvalue, размер и hex-дамп байткода), поля-константы,
+--     метатаблицу, __index и __inner_impl;
+--   * помечает [+] уже пропатченные функции и [ ] ещё НЕ пропатченные —
+--     это и есть «дополнительные» функции античита;
+--   * печатает готовый фрагмент modulePatches для копипаста;
+--   * отчёт: сводка в _G.MIRSTAR_AC_DUMP + файл _G.__MIRSTAR_AC_DUMP_PATH.
+-- Ручной запуск: _G.mirstar_ac_dump()   /   _G.mirstar_ac_query("tss")
+-- ============================================================================
+local ACD = _G.MIRSTAR_AC_DUMP
+if type(ACD) ~= "table" then ACD = {} end
+ACD.version = 1
+ACD.runs = (ACD.runs or 0) + 1
+ACD.modules = ACD.modules or {}
+ACD.index = ACD.index or {}
+ACD.count = 0
+ACD.funcs = 0
+ACD.fields = 0
+ACD.unpatched = 0
+ACD.bytes = 0
+ACD.lastRun = (os and os.time and os.time()) or 0
+ACD.path = _G.__MIRSTAR_AC_DUMP_PATH
+ACD.report = nil
+_G.MIRSTAR_AC_DUMP = ACD
+
+-- Токены поиска. w — вес: чем выше, тем «античитнее» имя модуля.
+local AC_TOKENS = {
+    { "tss", 8 }, { "anosdk", 8 }, { "ano_sdk", 8 }, { "corona", 8 },
+    { "shootverify", 8 }, { "shoot_verify", 8 }, { "bullettss", 8 },
+    { "bullet_tss", 8 }, { "tssmanager", 8 }, { "tss_manager", 8 },
+    { "anticheat", 7 }, { "anti_cheat", 7 }, { "acm", 5 },
+    { "higgsboson", 7 }, { "higgs", 6 },
+    { "hawkeye", 6 }, { "hawk_eye", 6 },
+    { "security", 5 }, { "integrity", 5 }, { "verify", 4 }, { "verif", 3 },
+    { "detect", 4 }, { "detection", 4 },
+    { "ban", 3 }, { "punish", 4 }, { "kick", 2 },
+    { "inspect", 4 }, { "patrol", 4 }, { "cheat", 5 }, { "risk", 3 },
+    { "report", 2 }, { "tlog", 3 }, { "telemetry", 4 },
+    { "crashsight", 4 }, { "bugly", 3 }, { "beacon", 3 },
+    { "gokuba", 4 }, { "hostedproto", 3 },
+    { "emulator", 4 }, { "mprotect", 4 }, { "ptrace", 4 }, { "frida", 4 },
+    { "md5", 2 }, { "hash", 2 }, { "pak", 2 }, { "signature", 3 },
+    { "avatarcheck", 5 }, { "memoryscan", 5 }, { "screenshot", 2 },
+    { "replay", 1 }, { "sdk", 1 },
+}
+
+-- Токены для второго прохода: ищем функции античита по ИМЕНИ внутри
+-- модулей с обычным названием (например logic_main -> TssSdkReport).
+local AC_FUNC_TOKENS = {
+    "tss", "anosdk", "corona", "shootverify", "bullettss", "tssmanager",
+    "higgs", "hawkeye", "anticheat", "acm", "cheat", "punish", "integrity",
+    "memoryscan", "avatarcheck", "mprotect", "ptrace", "frida", "detect",
+    "verify", "ban",
+}
+
+-- Рабочий список токенов: можно переопределить на лету —
+--   _G.mirstar_ac_dump({ tokens = { "mycheck", "xyz", { "abc", 5 } } })
+local acTokens = AC_TOKENS
+
+local function acScore(name)
+    if type(name) ~= "string" or name == "" then return 0, "" end
+    local ln = name:lower()
+    local score, hits = 0, ""
+    for i = 1, #acTokens do
+        local entry = acTokens[i]
+        local tok = type(entry) == "table" and entry[1] or entry
+        local w = type(entry) == "table" and (tonumber(entry[2]) or 5) or 8
+        if type(tok) == "string" and tok ~= "" and ln:find(tok, 1, true) then
+            score = score + w
+            hits = (hits == "") and tok or (hits .. "," .. tok)
+        end
+    end
+    return score, hits
+end
+
+local function acHex(s, limit)
+    if type(s) ~= "string" or s == "" then return "" end
+    if limit and #s > limit then s = s:sub(1, limit) end
+    return (s:gsub(".", function(ch) return string.format("%02X", string.byte(ch)) end))
+end
+
+local function acSig(f)
+    local file, lines, args, upv = "?", "?", "?", ""
+    if type(debug) == "table" and type(debug.getinfo) == "function" then
+        local ok, i = pcall(debug.getinfo, f, "Snu")
+        if ok and type(i) == "table" then
+            file = tostring(i.source or "?")
+            file = file:gsub("^@", "")
+            local ld = tonumber(i.linedefined) or -1
+            local lld = tonumber(i.lastlinedefined) or -1
+            if ld > 0 then
+                lines = tostring(ld)
+                if lld > 0 and lld ~= ld then lines = lines .. "-" .. tostring(lld) end
+            end
+            if i.what == "C" then
+                args = "C"
+            else
+                local np = tonumber(i.nparams) or 0
+                args = tostring(np)
+                if i.isvararg then args = args .. "+..." end
+            end
+            if type(debug.getupvalue) == "function" then
+                local names, n = {}, 0
+                while n < 16 do
+                    local okn, un = pcall(debug.getupvalue, f, n + 1)
+                    if not okn or un == nil then break end
+                    n = n + 1
+                    names[#names + 1] = tostring(un)
+                end
+                if n > 0 then upv = " upv=" .. n .. "(" .. table.concat(names, ",") .. ")" end
+            end
+        end
+    end
+    return file, lines, args, upv
+end
+
+local function acBytecode(f, budget)
+    if budget.noBytecode then return nil end
+    if budget.hexLeft <= 0 then return nil end
+    if type(string) ~= "table" or type(string.dump) ~= "function" then return nil end
+    local ok, dumped = pcall(string.dump, f)
+    if not ok or type(dumped) ~= "string" or dumped == "" then return nil end
+    local limit = budget.hexPerFn
+    if #dumped < limit then limit = #dumped end
+    if limit > budget.hexLeft then limit = budget.hexLeft end
+    if limit <= 0 then return nil end
+    budget.hexLeft = budget.hexLeft - limit
+    local hex = acHex(dumped, limit)
+    if #dumped > limit then hex = hex .. "..." end
+    return #dumped, hex
+end
+
+local function acPatched(cfg, name)
+    if type(cfg) ~= "table" then return false end
+    if type(cfg.methods) == "table" and cfg.methods[name] ~= nil then return true end
+    if type(cfg.retvals) == "table" and cfg.retvals[name] ~= nil then return true end
+    if type(cfg.fields) == "table" and cfg.fields[name] ~= nil then return true end
+    return false
+end
+
+local function acRecordIndex(fullName, src, score, hits, nf, nunpatched)
+    local e = ACD.index[#ACD.index + 1]
+    if not e then
+        ACD.index[#ACD.index + 1] = {
+            name = fullName, src = src, score = score,
+            hits = hits, funcs = nf, unpatched = nunpatched,
+        }
+    end
+end
+
+local function acDumpModule(fullName, realName, mod, src, score, hits, out, budget)
+    local function w(s)
+        if #out < 400000 then out[#out + 1] = s end
+    end
+
+    local cfg = nil
+    local reg = _G.__MIRSTAR_MODULE_PATCHES
+    if type(reg) == "table" then cfg = reg[realName] end
+    if cfg == nil and type(reg) == "table" then cfg = reg[fullName] end
+
+    local funcs, consts, tbls = {}, {}, {}
+    local nf, nc, nt = 0, 0, 0
+    local okIter = pcall(function()
+        for k, v in next, mod do
+            local tk = type(k)
+            if tk == "string" then
+                local tv = type(v)
+                if tv == "function" then
+                    nf = nf + 1
+                    if nf <= 512 then funcs[#funcs + 1] = k end
+                elseif tv == "table" then
+                    nt = nt + 1
+                    if nt <= 64 then tbls[#tbls + 1] = k end
+                elseif tv ~= "userdata" then
+                    nc = nc + 1
+                    if nc <= 160 then consts[#consts + 1] = k .. " = " .. tostring(v) end
+                end
+            end
+        end
+    end)
+    if not okIter then
+        w("     !! не удалось перебрать модуль (метатаблица/ошибка)")
+    end
+    pcall(table.sort, funcs)
+    pcall(table.sort, tbls)
+    pcall(table.sort, consts)
+
+    local nunpatched = 0
+    local body = {}
+    local snippet = {}
+    local shown = 0
+    for i = 1, #funcs do
+        local fn = funcs[i]
+        local f = nil
+        pcall(function() f = mod[fn] end)
+        if type(f) == "function" then
+            local file, lines, args, upv = acSig(f)
+            local patched = acPatched(cfg, fn)
+            if not patched then
+                nunpatched = nunpatched + 1
+                snippet[#snippet + 1] = fn
+            end
+            if shown < budget.maxFuncs and budget.funcs > 0 then
+                shown = shown + 1
+                budget.funcs = budget.funcs - 1
+                local bcSize, bcHex = acBytecode(f, budget)
+                local tail = ""
+                if bcSize then
+                    tail = string.format("  bc=%dB", bcSize)
+                    ACD.bytes = ACD.bytes + bcSize
+                end
+                body[#body + 1] = string.format(
+                    "    %s %-46s @%s:%s  args=%s%s%s",
+                    patched and "[+]" or "[ ]", fn, file, lines, args, upv, tail)
+                if bcHex then body[#body + 1] = "          BC " .. bcHex end
+            end
+        end
+    end
+    ACD.funcs = ACD.funcs + nf
+    ACD.fields = ACD.fields + nc
+    ACD.unpatched = ACD.unpatched + nunpatched
+    acRecordIndex(fullName, src, score, hits, nf, nunpatched)
+
+    w(string.rep("=", 100))
+    w(string.format("[%d] %s", ACD.count, fullName))
+    w(string.format("     найдено в: %s   score: %d (%s)", tostring(src), score, tostring(hits)))
+    w(string.format("     тип: table   функций: %d   констант: %d   подтаблиц: %d   пропатчено: %s",
+                    nf, nc, nt, cfg and "да" or "нет"))
+    if nf > shown then
+        w(string.format("     ... показаны первые %d из %d функций (лимит бюджета)", shown, nf))
+    end
+    for i = 1, #body do w(body[i]) end
+    for i = 1, #consts do w("    [c] " .. consts[i]) end
+    for i = 1, #tbls do
+        local tv = nil
+        pcall(function() tv = mod[tbls[i]] end)
+        local n = 0
+        if type(tv) == "table" then
+            local okc = pcall(function() for _ in next, tv do n = n + 1 end end)
+            if not okc then n = -1 end
+        end
+        w(string.format("    [t] %s = table(%s)", tbls[i], n >= 0 and tostring(n) or "?"))
+    end
+
+    -- метатаблица / __index
+    local mt = nil
+    pcall(function() mt = getmetatable(mod) end)
+    if type(mt) == "table" then
+        local mts = {}
+        local okm = pcall(function()
+            for k, v in next, mt do
+                if type(v) == "function" then
+                    mts[#mts + 1] = tostring(k) .. "()"
+                else
+                    mts[#mts + 1] = tostring(k) .. "=" .. type(v)
+                end
+            end
+        end)
+        if okm and #mts > 0 then w("    [meta] " .. table.concat(mts, " ")) end
+        local idx = nil
+        pcall(function() idx = mt.__index end)
+        if type(idx) == "table" then
+            local idn, idf = 0, 0
+            local idfuncs = {}
+            pcall(function()
+                for k, v in next, idx do
+                    idn = idn + 1
+                    if type(v) == "function" then
+                        idf = idf + 1
+                        if #idfuncs < 256 then idfuncs[#idfuncs + 1] = tostring(k) end
+                    end
+                end
+            end)
+            pcall(table.sort, idfuncs)
+            w(string.format("    [index] __index -> table  полей: %d  функций: %d", idn, idf))
+            for i = 1, #idfuncs do
+                local f = nil
+                pcall(function() f = idx[idfuncs[i]] end)
+                local file, lines, args, upv = acSig(f)
+                w(string.format("        [ ] %-42s @%s:%s  args=%s%s",
+                                idfuncs[i], file, lines, args, upv))
+            end
+        end
+    end
+
+    -- __inner_impl (в slua/UE обёртках там лежит реальная реализация)
+    local inner = nil
+    pcall(function() inner = mod.__inner_impl end)
+    if type(inner) == "table" then
+        local inf, ifuncs = 0, {}
+        pcall(function()
+            for k, v in next, inner do
+                if type(v) == "function" then
+                    inf = inf + 1
+                    if #ifuncs < 256 then ifuncs[#ifuncs + 1] = tostring(k) end
+                end
+            end
+        end)
+        pcall(table.sort, ifuncs)
+        w(string.format("    [inner] __inner_impl  функций: %d", inf))
+        for i = 1, #ifuncs do
+            local f = nil
+            pcall(function() f = inner[ifuncs[i]] end)
+            local file, lines, args, upv = acSig(f)
+            w(string.format("        [ ] %-42s @%s:%s  args=%s%s",
+                            ifuncs[i], file, lines, args, upv))
+        end
+    end
+
+    -- готовый фрагмент для modulePatches
+    if #snippet > 0 then
+        w("    -- фрагмент для modulePatches (дополнительные функции) --")
+        local key = realName
+        if src == "_G" or src == "slua" then
+            w(string.format('    _G_%s = {', key:gsub("[^%w_]", "_")))
+            w(string.format('        table = "%s.%s",', src, key))
+        else
+            w(string.format('    ["%s"] = {', key))
+        end
+        w("        methods = {")
+        local line = "            "
+        for i = 1, #snippet do
+            local piece = snippet[i] .. " = noop, "
+            if #line + #piece > 108 then
+                w(line)
+                line = "            "
+            end
+            line = line .. piece
+        end
+        if line:match("%S") then w(line) end
+        w("        },")
+        w("    },")
+    end
+end
+
+local acVisited = _G.__MIRSTAR_AC_VISITED
+if type(acVisited) ~= "table" then
+    acVisited = setmetatable({}, { __mode = "k" })
+    _G.__MIRSTAR_AC_VISITED = acVisited
+end
+
+local AC_SKIP = {
+    string = true, table = true, math = true, io = true, os = true, debug = true,
+    coroutine = true, package = true, _G = true, slua = true, UE4 = true,
+    bit32 = true, utf8 = true, arg = true, jit = true,
+}
+
+local AC_DESCEND = {
+    "module", "loaded", "cache", "regist", "subsystem", "manager",
+    "security", "logic", "game", "client", "anticheat", "tss",
+}
+
+local function acWalk(label, reg, depth, budget, out, realPrefix)
+    if type(reg) ~= "table" or budget.left <= 0 then return 0 end
+    if acVisited[reg] then return 0 end
+    acVisited[reg] = true
+    local found, count = 0, 0
+    pcall(function()
+        for name, mod in next, reg do
+            count = count + 1
+            if count > 20000 or budget.left <= 0 or ACD.count >= budget.maxModules then break end
+            budget.left = budget.left - 1
+            if type(name) == "string" and type(mod) == "table" and not AC_SKIP[name]
+               and name:sub(1, 1) ~= "_" then
+                local real = (realPrefix == "") and name or (realPrefix .. "." .. name)
+                local score, hits = acScore(name)
+                if score > 0 then
+                    ACD.count = ACD.count + 1
+                    pcall(acDumpModule, real, real, mod, label, score, hits, out, budget)
+                    found = found + 1
+                elseif depth > 0 then
+                    local ln = name:lower()
+                    local descend = false
+                    for i = 1, #AC_DESCEND do
+                        if ln:find(AC_DESCEND[i], 1, true) then descend = true break end
+                    end
+                    if descend then
+                        found = found + acWalk(label, mod, depth - 1, budget, out, real)
+                    end
+                end
+            end
+        end
+    end)
+    return found
+end
+
+-- Второй проход: модуль может называться безобидно, а функции внутри - нет.
+local AC_FUNC_HINT = {
+    "logic", "module", "subsystem", "manager", "client", "game", "security",
+    "util", "report", "net", "sdk", "check", "anti", "ban", "player",
+    "system", "service", "handler", "feature",
+}
+
+local function acScanFuncNames(out, maxMods, maxKeys)
+    local pl = package and package.loaded
+    if type(pl) ~= "table" then return 0 end
+    local found, scanned, keys = 0, 0, 0
+    pcall(function()
+        for name, mod in next, pl do
+            if scanned >= maxMods or keys >= maxKeys then break end
+            local ln = name:lower()
+            local hint = false
+            for i = 1, #AC_FUNC_HINT do
+                if ln:find(AC_FUNC_HINT[i], 1, true) then hint = true break end
+            end
+            if hint and type(name) == "string" and type(mod) == "table" and not AC_SKIP[name]
+               and name:sub(1, 1) ~= "_" and acScore(name) == 0 then
+                scanned = scanned + 1
+                local names, cnt = {}, 0
+                pcall(function()
+                    for k, v in next, mod do
+                        cnt = cnt + 1
+                        keys = keys + 1
+                        if cnt > 400 or keys >= maxKeys then break end
+                        if type(k) == "string" and type(v) == "function" then
+                            local lk = k:lower()
+                            local h = nil
+                            for i = 1, #AC_FUNC_TOKENS do
+                                if lk:find(AC_FUNC_TOKENS[i], 1, true) then
+                                    h = (h and (h .. ",") or "") .. AC_FUNC_TOKENS[i]
+                                end
+                            end
+                            if h then names[#names + 1] = k .. "   (" .. h .. ")" end
+                        end
+                    end
+                end)
+                if #names > 0 then
+                    found = found + 1
+                    pcall(table.sort, names)
+                    out[#out + 1] = string.format("[F] %s   функций по токенам: %d", name, #names)
+                    local lim = #names > 40 and 40 or #names
+                    for i = 1, lim do out[#out + 1] = "      " .. names[i] end
+                    if #names > lim then out[#out + 1] = "      ... ещё " .. (#names - lim) end
+                end
+            end
+        end
+    end)
+    return found
+end
+
+local function acWrite(text, append)
+    local path = _G.__MIRSTAR_AC_DUMP_PATH
+    if type(path) ~= "string" or path == "" then return false, "no path" end
+    if type(io) ~= "table" or type(io.open) ~= "function" then return false, "no io" end
+    local ok, f = pcall(io.open, path, append and "ab" or "wb")
+    if not ok or not f then return false, "open failed" end
+    local wok = pcall(function() f:write(text) end)
+    pcall(function() f:close() end)
+    return wok
+end
+
+local function acBuild(opts)
+    opts = opts or {}
+    local budget = {
+        left = tonumber(opts.budget) or 40000,
+        maxModules = tonumber(opts.maxModules) or 2500,
+        maxFuncs = tonumber(opts.maxFuncs) or 1500,
+        funcs = tonumber(opts.maxFuncs) or 1500,
+        hexLeft = tonumber(opts.hexLeft) or 196608,
+        hexPerFn = tonumber(opts.hexPerFn) or 128,
+        noBytecode = opts.noBytecode and true or false,
+        depth = tonumber(opts.depth) or 2,
+    }
+    if type(opts.tokens) == "table" and #opts.tokens > 0 then
+        acTokens = opts.tokens
+    else
+        acTokens = AC_TOKENS
+    end
+    ACD.modules = {}
+    ACD.index = {}
+    ACD.count = 0
+    ACD.funcs = 0
+    ACD.fields = 0
+    ACD.unpatched = 0
+    ACD.bytes = 0
+    acVisited = setmetatable({}, { __mode = "k" })
+    _G.__MIRSTAR_AC_VISITED = acVisited
+
+    local out = {}
+    local scanned = 0
+    local pl = (package and package.loaded) or nil
+    if type(pl) == "table" then
+        scanned = scanned + acWalk("package.loaded", pl, budget.depth, budget, out, "")
+    end
+    if type(slua) == "table" then
+        scanned = scanned + acWalk("slua", slua, 1, budget, out, "")
+    end
+    if type(_G) == "table" then
+        scanned = scanned + acWalk("_G", _G, 1, budget, out, "")
+    end
+
+    local t = (os and os.date and os.date("%Y-%m-%d %H:%M:%S")) or "?"
+    local head = {}
+    local function h(s) head[#head + 1] = s end
+    h("################################################################################")
+    h(string.format("# MirStar AC DUMP v1   runs=%d   %s", ACD.runs, t))
+    h(string.format("# токенов: %d   просканировано записей: %d   найдено модулей: %d",
+                    #AC_TOKENS, scanned, ACD.count))
+    h(string.format("# функций всего: %d   из них НЕ пропатчено: %d   констант: %d   байткода: %d",
+                    ACD.funcs, ACD.unpatched, ACD.fields, ACD.bytes))
+    h("# легенда: [+] уже пропатчен modulePatches   [ ] ещё нет   [c] константа   [t] подтаблица")
+    h("################################################################################")
+    h("--- INDEX ---")
+    local sorted = {}
+    for i = 1, #ACD.index do sorted[#sorted + 1] = ACD.index[i] end
+    pcall(table.sort, sorted, function(a, b) return (a.score or 0) > (b.score or 0) end)
+    for i = 1, #sorted do
+        local e = sorted[i]
+        h(string.format("  %-78s score=%-3d %s", e.name, e.score, tostring(e.hits)))
+    end
+    h("--- MODULES ---")
+
+    local tail = table.concat(out, "\n")
+    local fnOut = {}
+    local fnMods = 0
+    if opts.funcScan ~= false then
+        fnMods = acScanFuncNames(fnOut, tonumber(opts.maxFuncNameModules) or 600,
+                                 tonumber(opts.maxFuncNameKeys) or 60000)
+    end
+    ACD.funcNameModules = fnMods
+    tail = tail .. string.format(
+        "\n--- ФУНКЦИИ ПО ИМЕНИ (модуль не античит, но функции - да): модулей %d ---\n", fnMods)
+    if fnMods > 0 then tail = tail .. table.concat(fnOut, "\n") .. "\n" end
+    return table.concat(head, "\n") .. "\n" .. tail .. "\n"
+end
+
+function _G.mirstar_ac_dump(opts)
+    local ok, text = pcall(acBuild, opts)
+    if not ok then
+        _G.MIRSTAR_AC_DUMP_ERR = tostring(text)
+        return "AC dump error: " .. tostring(text)
+    end
+    ACD.report = text
+    local wrote, werr = acWrite(text, false)
+    ACD.written = wrote and true or false
+    ACD.writeError = wrote and nil or tostring(werr)
+    local summary = string.format(
+        "AC DUMP: modules=%d funcs=%d unpatched=%d fields=%d bytes=%d file=%s",
+        ACD.count, ACD.funcs, ACD.unpatched, ACD.fields, ACD.bytes,
+        ACD.written and tostring(_G.__MIRSTAR_AC_DUMP_PATH) or ("write failed: " .. tostring(werr)))
+    if type(print) == "function" then pcall(print, "[MirStar] " .. summary) end
+    S.ac_modules = ACD.count
+    S.ac_funcs = ACD.funcs
+    return summary
+end
+
+-- Сырой байткод конкретной функции: можно сохранить в .luac и скормить
+-- unluac/luadec, чтобы получить читаемый исходник.
+--   local b = _G.mirstar_ac_get_bytecode("TssSdk", "ReportData")
+--   if b then local f = io.open("/tmp/x.luac","wb") f:write(b) f:close() end
+function _G.mirstar_ac_get_bytecode(moduleName, funcName)
+    if type(moduleName) ~= "string" or type(funcName) ~= "string" then return nil end
+    local mod = nil
+    if type(package) == "table" and type(package.loaded) == "table" then
+        mod = rawget(package.loaded, moduleName)
+    end
+    if type(mod) ~= "table" then mod = rawget(_G, moduleName) end
+    if type(mod) ~= "table" then return nil end
+    local f = rawget(mod, funcName)
+    if type(f) ~= "function" then return nil end
+    local ok, dumped = pcall(string.dump, f)
+    if not ok or type(dumped) ~= "string" then return nil end
+    return dumped
+end
+
+function _G.mirstar_ac_query(token)
+    local ln = tostring(token or ""):lower()
+    local res = {}
+    if ln == "" or type(package) ~= "table" or type(package.loaded) ~= "table" then return res end
+    for name, mod in next, package.loaded do
+        if type(name) == "string" and type(mod) == "table" and name:lower():find(ln, 1, true) then
+            local funcs = {}
+            pcall(function()
+                for k, v in next, mod do
+                    if type(k) == "string" and type(v) == "function" then funcs[#funcs + 1] = k end
+                end
+            end)
+            pcall(table.sort, funcs)
+            res[#res + 1] = { name = name, funcs = funcs }
+        end
+    end
+    return res
+end
+
+-- Вызывается из хуков require/import: логирует новый модуль античита.
+function _G.mirstar_ac_log_module(name, mod)
+    if type(name) ~= "string" or type(mod) ~= "table" then return false end
+    local score, hits = acScore(name)
+    if score <= 0 then return false end
+    if ACD.count >= 5000 then return false end
+    local out = {}
+    local budget = { maxFuncs = 256, funcs = 256, hexLeft = 65536, hexPerFn = 128, depth = 0 }
+    ACD.count = ACD.count + 1
+    local ok = pcall(acDumpModule, name, name, mod, "require", score, hits, out, budget)
+    if not ok or #out == 0 then return false end
+    acWrite("\n" .. table.concat(out, "\n") .. "\n", true)
+    return true
+end
+
+-- Вызывается стадией активации: полный проход + отчёт для кнопки.
+local function acActivate()
+    local ok = type(_G.mirstar_ac_dump) == "function" and _G.mirstar_ac_dump() ~= nil
+    S.ac_modules = ACD.count
+    S.ac_funcs = ACD.funcs
+    return ok and true or false
+end
+
 local modulePatches = {
     ["GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent"] = {
         methods = {
@@ -10995,10 +11620,14 @@ local modulePatches = {
     },
     _G_TDataMaster = {
         table = "_G.TDataMaster",
-        methods = { Report = noop, SendHardwareHash = noop, CollectTelemetry = noop, SendData = noop, Sync = noop, Flush = noop },
+        methods = { Report = noop, ReportDeviceInfo = noop, SendHardwareHash = noop, CollectTelemetry = noop, SendData = noop, Sync = noop, Flush = noop },
         custom = function(m)
             if m then for k, v in pairs(m) do if type(v) == "function" then m[k] = noop end end end
         end,
+    },
+    _G_DeviceInfo = {
+        table = "_G.DeviceInfo",
+        methods = { GetDeviceID = function() return "unknown" end, GetIMEI = function() return "000000000000000" end, CollectSysInfo = noop }
     },
     ["client.slua.logic.platform.platform_db"] = { methods = { Scan = noop, CheckIntegrity = retFalse, ReportCorruption = noop } },
     ["xunyou_cache_scan"] = { methods = { StartScan = noop, GetResult = retEmpty } },
@@ -11389,6 +12018,7 @@ _G.__MIRSTAR_ORIG_REQUIRE = originalRequire
 local function hookedRequire(name)
     local mod = originalRequire(name)
     if mod == nil then return mod end
+    if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
     if modulePatches[name] then
         local cfg = modulePatches[name]
         if cfg.custom then pcall(cfg.custom, mod)
@@ -11408,6 +12038,7 @@ if type(originalImport) == "function" then
     local function hookedImport(name)
         local mod = originalImport(name)
         if mod == nil then return mod end
+        if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
         if modulePatches[name] then
             local cfg = modulePatches[name]
             if cfg.custom then pcall(cfg.custom, mod)
@@ -12977,6 +13608,7 @@ if type(origRequire2) == "function" then
         if not resolvingHook and type(mod) == "table" and type(name) == "string" then
             resolvingHook = true
             local ok, err = pcall(patchByName, name, mod)
+            if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
             resolvingHook = false
             if not ok then
                 S.failed = S.failed + 1
@@ -13001,6 +13633,7 @@ if type(origImport2) == "function" then
         if not resolvingHook and type(mod) == "table" and type(name) == "string" then
             resolvingHook = true
             pcall(patchByName, name, mod)
+            if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
             resolvingHook = false
         end
         return mod
@@ -13154,6 +13787,7 @@ stage("advanced", applyAdvancedPatches)
 stage("crc", applyFullCRCFaker)
 stage("legacy.native", applyLegacyNative)
 stage("selfheal", installSelfHeal)
+stage("ac.dump", acActivate)
 
 if _G.MirStarNetBlocker == true then stage("net.blocker", applyNetworkBlocker) end
 if _G.MirStarKillGlobals == true then stage("kill.globals", killGlobalFunctions) end
@@ -13172,7 +13806,8 @@ if type(statusPath) == "string" and statusPath ~= ""
         local f = io.open(statusPath, "w")
         if not f then return end
         f:write("v2|", tostring(S.applied), "|", tostring(S.failed), "|",
-                tostring(S.modules), "|", tostring(S.global_tables), "|", tostring(S.runs), "\n")
+                tostring(S.modules), "|", tostring(S.global_tables), "|", tostring(S.runs), "|",
+                tostring(S.ac_modules or 0), "|", tostring(S.ac_funcs or 0), "\n")
         local limit = #S.errors
         if limit > 8 then limit = 8 end
         for i = 1, limit do
@@ -14534,6 +15169,14 @@ static NSString *MirStarLuaSkinsBypassStatusAbsPath(void) {
     NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
     return [docs stringByAppendingPathComponent:@".mirstar_bypass_status.txt"];
+}
+
+// Отчёт AC-дампера (логгер античита). Пишет его Lua-модуль, читают: кнопка
+// AC DUMP в меню и сам пользователь — файл лежит в Documents приложения.
+static NSString *MirStarLuaSkinsACDumpAbsPath(void) {
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
+    return [docs stringByAppendingPathComponent:@"MirStar_AC_Dump.txt"];
 }
 
 static NSString *MirStarLuaSkinsAppVersionKey(void) {
@@ -16797,6 +17440,8 @@ struct MirStarBypassStatSnapshot {
     int modules = 0;
     int tables = 0;
     int runs = 0;
+    int acModules = 0;   // сколько модулей античита нашёл дампер
+    int acFuncs = 0;     // сколько функций античита он раздел
     bool parsed = false;
     char firstError[160] = {0};
 };
@@ -16822,8 +17467,13 @@ static void MirStarLuaSkinsPrimeBypassEnv(bool clearStatusFile) {
         MirStarLuaSkinsResetBypassStats();
     }
     const char *pathUtf = statusPath.UTF8String ?: "";
+    // Путь отчёта AC-дампера тоже отдаём в Lua: файл пишет сам модуль.
+    NSString *acPath = MirStarLuaSkinsACDumpAbsPath();
+    const char *acUtf = acPath.UTF8String ?: "";
     std::string pre = "pcall(function() _G.__MIRSTAR_BYPASS_STATUS_PATH=" +
                       EscapeLuaStringLiteral(pathUtf, strlen(pathUtf)) +
+                      " _G.__MIRSTAR_AC_DUMP_PATH=" +
+                      EscapeLuaStringLiteral(acUtf, strlen(acUtf)) +
                       " _G._BYPASS_LOADED=nil _G.__MIRSTAR_BYPASS_RUNNING=nil end)\n";
     RunLuaStringWhenSafe(pre.c_str());
 }
@@ -16846,6 +17496,12 @@ static void MirStarLuaSkinsLoadBypassStats(void) {
                 snap.modules = f[3].intValue;
                 snap.tables  = f[4].intValue;
                 snap.runs    = f[5].intValue;
+                // Поля 6/7 появились вместе с AC-дампером. Старые отчёты их
+                // не содержат — тогда просто остаются нули.
+                if (f.count >= 8) {
+                    snap.acModules = f[6].intValue;
+                    snap.acFuncs   = f[7].intValue;
+                }
                 snap.parsed  = true;
                 for (NSUInteger i = 1; i < lines.count; i++) {
                     NSString *ln = [lines[i] stringByTrimmingCharactersInSet:
@@ -17018,6 +17674,61 @@ bool MirStarLuaSkinsRunBypass(void) {
     NSLog(@"[MirStarLuaSkins] bypass manual run queued (%zu bytes, %d chunks)",
           g_bypassPumpTotal, (int)((g_bypassPumpTotal + kBypassPumpChunkBytes - 1) / kBypassPumpChunkBytes));
     return true;
+}
+
+// Ручной прогон AC-дампера (кнопка AC DUMP в Memory). Модуль уже загружен
+// вместе с bypass, поэтому здесь не чанки, а один короткий вызов: дампер
+// заново обходит реестры и перезаписывает отчёт.
+bool MirStarLuaSkinsRunACDump(void) {
+    if (pthread_main_np() == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MirStarLuaSkinsRunACDump();
+        });
+        return true;
+    }
+
+    if (g_luaSkinsInMatch.load(std::memory_order_acquire) || !MirStarLuaSkinsGameInstance()) {
+        NSLog(@"[MirStarLuaSkins] ac dump skipped: Lua runtime not ready (match=%d)",
+              g_luaSkinsInMatch.load(std::memory_order_acquire) ? 1 : 0);
+        return false;
+    }
+
+    (void)MirStarResolveLuaCApi();
+
+    NSString *acPath = MirStarLuaSkinsACDumpAbsPath();
+    const char *acUtf = acPath.UTF8String ?: "";
+    std::string pathCode = "pcall(function() _G.__MIRSTAR_AC_DUMP_PATH=" +
+                           EscapeLuaStringLiteral(acUtf, strlen(acUtf)) + " end)\n";
+    RunLuaString(pathCode.c_str());
+
+    static const char kRunit[] =
+        "pcall(function()\n"
+        "  if type(_G.mirstar_ac_dump) ~= 'function' then\n"
+        "    _G.MIRSTAR_AC_DUMP_ERR='bypass lua not loaded'\n"
+        "    return\n"
+        "  end\n"
+        "  _G.mirstar_ac_dump()\n"
+        "end)\n";
+    const bool ok = RunLuaString(kRunit);
+    NSLog(@"[MirStarLuaSkins] ac dump manual run %s", ok ? "queued" : "failed");
+    return ok;
+}
+
+bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **outPath) {
+    // Обновляем снапшот тем же путём, что и кнопка BYPASS (проверка mtime
+    // внутри), чтобы счётчики не отставали от файла отчёта.
+    (void)MirStarLuaSkinsGetBypassStats(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    static char sAcPath[512] = {0};
+    if (outPath) {
+        NSString *p = MirStarLuaSkinsACDumpAbsPath();
+        strncpy(sAcPath, p.UTF8String ?: "", sizeof(sAcPath) - 1);
+        sAcPath[sizeof(sAcPath) - 1] = '\0';
+        *outPath = sAcPath;
+    }
+    std::lock_guard<std::mutex> lock(g_bypassStatsLock);
+    if (outModules) *outModules = g_bypassStats.acModules;
+    if (outFuncs) *outFuncs = g_bypassStats.acFuncs;
+    return g_bypassStats.parsed;
 }
 
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
