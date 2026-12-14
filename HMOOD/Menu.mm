@@ -62,6 +62,10 @@ extern bool ifismembotenable;
 extern bool MagicSDK;
 extern bool IsFastSwitch;
 extern bool IsFastDrop;
+
+// Полный дамп Lua: писать ли .luac каждой функции (долго, много файлов).
+// Переключается в попапе Memory options, хранится только на время сессии.
+static bool DumpLuaBytecode = false;
 extern bool chaynhanhv2;
 extern bool IsNocamerashake;
 extern bool IsNorecoil2;
@@ -1437,6 +1441,10 @@ namespace CyberMenu {
         // AC-дампер (логгер античита) — отдельные символы, тоже только из рантайма.
         bool (*acRun)() = nullptr;
         bool (*acStats)(int *, int *, const char **) = nullptr;
+        // Полный дамп Lua (весь код игры, не только античит).
+        bool (*luaRun)(bool) = nullptr;
+        bool (*luaStop)() = nullptr;
+        bool (*luaStats)(int *, int *, int *, int *, int *, const char **) = nullptr;
         bool direct = false;
         bool ready() const { return run != nullptr; }
     };
@@ -1454,6 +1462,10 @@ namespace CyberMenu {
         api.acRun = (bool (*)())dlsym(RTLD_DEFAULT, "MirStarLuaSkinsRunACDump");
         api.acStats = (bool (*)(int *, int *, const char **))
             dlsym(RTLD_DEFAULT, "MirStarLuaSkinsGetACDumpStats");
+        api.luaRun = (bool (*)(bool))dlsym(RTLD_DEFAULT, "MirStarLuaSkinsRunLuaDump");
+        api.luaStop = (bool (*)())dlsym(RTLD_DEFAULT, "MirStarLuaSkinsStopLuaDump");
+        api.luaStats = (bool (*)(int *, int *, int *, int *, int *, const char **))
+            dlsym(RTLD_DEFAULT, "MirStarLuaSkinsGetLuaDumpStats");
 #ifdef RTLD_SELF
         if (!api.run)
             api.run = (bool (*)())dlsym(RTLD_SELF, "MirStarLuaSkinsRunBypass");
@@ -1467,6 +1479,13 @@ namespace CyberMenu {
         if (!api.acStats)
             api.acStats = (bool (*)(int *, int *, const char **))
                 dlsym(RTLD_SELF, "MirStarLuaSkinsGetACDumpStats");
+        if (!api.luaRun)
+            api.luaRun = (bool (*)(bool))dlsym(RTLD_SELF, "MirStarLuaSkinsRunLuaDump");
+        if (!api.luaStop)
+            api.luaStop = (bool (*)())dlsym(RTLD_SELF, "MirStarLuaSkinsStopLuaDump");
+        if (!api.luaStats)
+            api.luaStats = (bool (*)(int *, int *, int *, int *, int *, const char **))
+                dlsym(RTLD_SELF, "MirStarLuaSkinsGetLuaDumpStats");
 #endif
         api.direct = false;
     }
@@ -1659,7 +1678,7 @@ namespace CyberMenu {
         c.line(21, 208, 1003, 208, IM_COL32(255, 255, 255, 255), 1.7f);
         // Штамп сборки: если его не видно внизу меню — значит собрался другой
         // Menu.mm (старый .o / другой путь / упавшая сборка), а не этот файл.
-        c.text(699, 662, "BUILD 12-14 AC-DUMP-V5", 11.5f, IM_COL32(140, 140, 140, 255), 300.f);
+        c.text(699, 662, "BUILD 12-14 LUA-DUMP-V6", 11.5f, IM_COL32(140, 140, 140, 255), 300.f);
     }
 
     static bool closeButton(const Canvas& c) {
@@ -2480,6 +2499,58 @@ namespace CyberMenu {
             if (hit(c, "##memory_ac_dump", 287.f, 612.f, 315.f, 42.f, true, acTip))
                 notifyFeature("AC DUMP", Wand, api.acRun ? api.acRun() : false);
         }
+
+        // Полный дамп Lua — весь код игры, а не только античит.
+        // Слева под AC DUMP места нет (там низ вкладки), поэтому кнопка стоит
+        // в правой колонке на той же строке.
+        {
+            BypassApi &api = bypassApi();
+            int ldMods = 0, ldFuncs = 0, ldState = 0, ldWalked = 0, ldTotal = 0;
+            const char *ldDir = nullptr;
+            const bool ldHave = api.luaStats ? api.luaStats(&ldMods, &ldFuncs, &ldState,
+                                                           &ldWalked, &ldTotal, &ldDir) : false;
+            ImU32 accent = (ldState == 2) ? IM_COL32(70, 220, 120, 255)
+                                          : IM_COL32(120, 124, 132, 255);
+            static char ldLabel[96];
+            if (!api.luaRun) {
+                snprintf(ldLabel, sizeof(ldLabel), "API NOT LOADED");
+                accent = IM_COL32(255, 70, 70, 255);
+            } else if (ldState == 1) {
+                if (ldTotal > 0)
+                    snprintf(ldLabel, sizeof(ldLabel), "DUMPING %d/%d MOD", ldWalked, ldTotal);
+                else
+                    snprintf(ldLabel, sizeof(ldLabel), "SCANNING REGISTRIES...");
+                accent = IM_COL32(90, 200, 255, 255);
+            } else if (ldState == 2) {
+                snprintf(ldLabel, sizeof(ldLabel), "DONE %d MOD / %d FUNC", ldMods, ldFuncs);
+            } else if (ldState == 3) {
+                snprintf(ldLabel, sizeof(ldLabel), "STOPPED - TAP TO RETRY");
+                accent = IM_COL32(255, 200, 70, 255);
+            } else {
+                snprintf(ldLabel, sizeof(ldLabel), "TAP TO DUMP ALL LUA");
+            }
+
+            panel(c, 638.f, 612.f, 315.f, 42.f, accent);
+            c.rect(639.5f, 614.5f, 3.5f, 37.f, accent, 1);
+            icon(c, MemoryChip, 648.f, 621.f, 24, accent);
+            c.text(682.f, 613.f, "FULL LUA DUMP", 15.f, White, 260.f);
+            c.text(682.f, 630.f, ldLabel, 15.f, accent, 260.f);
+
+            static char ldTip[420];
+            snprintf(ldTip, sizeof(ldTip),
+                     "Dump ALL game Lua (modules, functions, file:line, bytecode opt)"
+                     "%s%s%s%d mod / %d func",
+                     ldDir ? " -> " : "", ldDir ? ldDir : "",
+                     ldHave ? " · " : "", ldMods, ldFuncs);
+            if (hit(c, "##memory_lua_dump", 638.f, 612.f, 315.f, 42.f, true, ldTip)) {
+                if (ldState == 1 && api.luaStop) {
+                    notifyFeature("LUA DUMP STOP", Wand, api.luaStop());
+                } else {
+                    notifyFeature("FULL LUA DUMP", Wand,
+                                  api.luaRun ? api.luaRun(DumpLuaBytecode) : false);
+                }
+            }
+        }
         
         if (WideView) {
             float view = (float)WideValue;
@@ -2520,6 +2591,10 @@ namespace CyberMenu {
                 configManager::putBoolean(config, "MEMORY", "FASTDROP", IsFastDrop);
             if (featureCheckbox("Super Run", &chaynhanhv2, Player))
                 configManager::putBoolean(config, "MEMORY", "SUPERRUN", chaynhanhv2);
+            // Полный дамп Lua: с байткодом (.luac для unluac) или только
+            // метаданные. По умолчанию — метаданные: полный байткод это
+            // тысячи файлов и минуты работы.
+            featureCheckbox("Lua dump bytecode (.luac)", &DumpLuaBytecode, MemoryChip);
             if (MenuLocale::sliderFloat("Spin speed", &tocdoquay, 0.f, 30.f, "%.1f"))
                 configManager::putFloat(config, "MEMORY", "SPINSPEED", tocdoquay);
             ImGui::EndPopup();

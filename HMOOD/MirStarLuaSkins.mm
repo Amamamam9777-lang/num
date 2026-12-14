@@ -56,6 +56,18 @@ bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **
     if (outPath) *outPath = nullptr;
     return false;
 }
+bool MirStarLuaSkinsRunLuaDump(bool bytecode) { (void)bytecode; return false; }
+bool MirStarLuaSkinsStopLuaDump(void) { return false; }
+bool MirStarLuaSkinsGetLuaDumpStats(int *outModules, int *outFuncs, int *outState,
+                                    int *outWalked, int *outTotal, const char **outDir) {
+    if (outModules) *outModules = 0;
+    if (outFuncs) *outFuncs = 0;
+    if (outState) *outState = 0;
+    if (outWalked) *outWalked = 0;
+    if (outTotal) *outTotal = 0;
+    if (outDir) *outDir = nullptr;
+    return false;
+}
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
                                    int *outTables, int *outRuns, const char **outFirstError) {
     if (outApplied) *outApplied = 0;
@@ -11233,6 +11245,873 @@ local function acActivate()
     return ok and true or false
 end
 
+
+-- >>> FULL LUA DUMPER (весь Lua-код, не только античит) >>>
+-- ============================================================================
+-- FULL LUA DUMPER v1 — выгружает ВЕСЬ Lua-код игры, а не только античит
+-- ============================================================================
+-- Что делает:
+--   * обходит package.loaded, _G, slua и вложенные реестры и собирает ВСЕ
+--     таблицы-модули (не по токенам античита, а вообще все);
+--   * по каждому модулю пишет отдельный файл: полное имя, все функции
+--     (имя, файл, строки, число аргументов, upvalue), константы, подтаблицы,
+--     метатаблицу, __index и __inner_impl;
+--   * ведёт плоский _FUNCTIONS.txt (модуль.функция @файл:строки) — по нему
+--     удобно искать grep'ом;
+--   * опционально выгружает байткод КАЖДОЙ функции в .luac (bytecode=true) —
+--     такие файлы потом скармливаются unluac и дают читаемый исходник;
+--   * работает порциями по времени через common.time_ticker, чтобы не
+--     вешать игровой поток (120 КБ/сек — это не дамп, а фриз);
+--   * состояние пишет в _STATUS.txt, его читает кнопка в меню.
+--
+-- Запуск:   _G.mirstar_lua_dump()                       — всё, метаданные
+--           _G.mirstar_lua_dump({ bytecode = true })    — всё + .luac
+--           _G.mirstar_lua_dump({ only = "game" })      — только модули с "game"
+--           _G.mirstar_lua_dump_stop()                  — прервать
+--           _G.mirstar_lua_query("SendAnti")            — поиск функции по имени
+--           _G.mirstar_lua_save_bytecode("TssSdk","ReportData")
+-- ===========================================================================
+local LD = rawget(_G, "MIRSTAR_LUA_DUMP")
+if type(LD) ~= "table" then LD = {} end
+_G.MIRSTAR_LUA_DUMP = LD
+
+LD.version = 1
+LD.runs = tonumber(LD.runs) or 0
+LD.state = LD.state or "idle"
+LD.mods = tonumber(LD.mods) or 0
+LD.funcs = tonumber(LD.funcs) or 0
+LD.files = tonumber(LD.files) or 0
+LD.bytes = tonumber(LD.bytes) or 0
+LD.walked = tonumber(LD.walked) or 0
+LD.total = tonumber(LD.total) or 0
+LD.idx = tonumber(LD.idx) or 1
+LD.err = LD.err
+LD.queue = LD.queue or {}
+LD.opts = LD.opts or {}
+
+local unpackFn = table.unpack or unpack
+
+-- ---------------------------------------------------------------------------
+-- Пути. Каталог создаёт C++-часть (io.open папок не создаёт), сюда приходит
+-- уже готовый путь: Documents/MirStar_LuaDump
+-- ---------------------------------------------------------------------------
+local function ldDir()
+    local d = _G.__MIRSTAR_LUA_DUMP_DIR
+    if type(d) == "string" and d ~= "" then return d end
+    -- запасной вариант: рядом с отчётом AC-дампа
+    local ac = _G.__MIRSTAR_AC_DUMP_PATH
+    if type(ac) == "string" and ac ~= "" then
+        local base = ac:match("^(.*)[/\\][^/\\]*$")
+        if base then return base .. "/MirStar_LuaDump" end
+    end
+    return nil
+end
+
+local function ldBcDir()
+    local d = _G.__MIRSTAR_LUA_DUMP_BC_DIR
+    if type(d) == "string" and d ~= "" then return d end
+    local base = ldDir()
+    if base then return base .. "/bc" end
+    return nil
+end
+
+local function ldJoin(dir, name)
+    if not dir then return name end
+    if dir:sub(-1) == "/" or dir:sub(-1) == "\\" then return dir .. name end
+    return dir .. "/" .. name
+end
+
+-- ---------------------------------------------------------------------------
+-- Файловые операции (всё через pcall: io может быть урезан)
+-- ---------------------------------------------------------------------------
+local function ldWriteFile(path, text)
+    if type(io) ~= "table" or type(io.open) ~= "function" then
+        return false, "io unavailable"
+    end
+    local ok, f = pcall(io.open, path, "wb")
+    if not ok or not f then return false, "open failed" end
+    local wok = pcall(function() f:write(text) end)
+    pcall(function() f:close() end)
+    if not wok then return false, "write failed" end
+    return true, #text
+end
+
+local function ldAppendFile(path, text)
+    if type(io) ~= "table" or type(io.open) ~= "function" then return false end
+    local ok, f = pcall(io.open, path, "ab")
+    if not ok or not f then return false end
+    local wok = pcall(function() f:write(text) end)
+    pcall(function() f:close() end)
+    return wok and true or false
+end
+
+local function ldStatusPath()
+    local p = LD.statusPath
+    if type(p) == "string" and p ~= "" then return p end
+    local d = ldDir()
+    if not d then return nil end
+    return ldJoin(d, "_STATUS.txt")
+end
+
+local function ldWriteStatus()
+    local p = ldStatusPath()
+    if not p then return end
+    local line = string.format("v1|%s|%d|%d|%d|%d|%d|%d|%s",
+        tostring(LD.state or "?"),
+        LD.mods or 0, LD.funcs or 0, LD.files or 0, LD.bytes or 0,
+        LD.walked or 0, LD.total or 0, tostring(LD.err or ""))
+    ldWriteFile(p, line .. "\n")
+end
+
+-- ---------------------------------------------------------------------------
+-- Утилиты
+-- ---------------------------------------------------------------------------
+local LD_SKIP = {
+    string = true, table = true, math = true, io = true, os = true, debug = true,
+    coroutine = true, package = true, utf8 = true, bit32 = true, arg = true,
+    jit = true, _VERSION = true,
+    -- сами движки и их корни: их внутренности — не игровой Lua-код
+    _G = true, slua = true, UE4 = true, UE = true, ue = true,
+    python = true, lupa = true, require = true, load = true,
+}
+
+local function ldSafe(name)
+    local s = tostring(name or "unnamed"):gsub("[^%w%._%-]", "_")
+    if #s > 100 then s = s:sub(1, 100) end
+    if s == "" then s = "unnamed" end
+    return s
+end
+
+local function ldHex(s, limit)
+    if type(s) ~= "string" or s == "" then return "" end
+    if limit and #s > limit then s = s:sub(1, limit) end
+    return (s:gsub(".", function(ch) return string.format("%02X", string.byte(ch)) end))
+end
+
+-- Имя файла + строки + аргументы + upvalue для функции.
+local function ldSig(f)
+    local file, lines, args, upv = "?", "?", "?", ""
+    if type(debug) == "table" and type(debug.getinfo) == "function" then
+        local ok, inf = pcall(debug.getinfo, f, "Snu")
+        if ok and type(inf) == "table" then
+            file = tostring(inf.source or "?")
+            file = file:gsub("^@", "")
+            local ld1 = tonumber(inf.linedefined) or -1
+            local ll = tonumber(inf.lastlinedefined) or -1
+            if ld1 > 0 then
+                lines = tostring(ld1)
+                if ll > 0 and ll ~= ld1 then lines = lines .. "-" .. tostring(ll) end
+            end
+            if inf.what == "C" then
+                args = "C"
+            else
+                args = tostring(tonumber(inf.nparams) or 0)
+                if inf.isvararg then args = args .. "+..." end
+            end
+            if type(debug.getupvalue) == "function" then
+                local names, n = {}, 0
+                while n < 12 do
+                    local okn, un = pcall(debug.getupvalue, f, n + 1)
+                    if not okn or un == nil then break end
+                    n = n + 1
+                    names[#names + 1] = tostring(un)
+                end
+                if n > 0 then upv = string.format(" upv=%d(%s)", n, table.concat(names, ",")) end
+            end
+        end
+    end
+    return file, lines, args, upv
+end
+
+local function ldDumpFn(f)
+    if type(string) ~= "table" or type(string.dump) ~= "function" then return nil end
+    local ok, d = pcall(string.dump, f)
+    if not ok or type(d) ~= "string" or d == "" then return nil end
+    return d
+end
+
+-- ---------------------------------------------------------------------------
+-- Сбор очереди модулей
+-- ---------------------------------------------------------------------------
+local function ldCollect(opts)
+    local queue = {}
+    local visited = {}          -- по самому объекту таблицы (ловит циклы)
+    local nTables = 0
+    local byName = {}
+
+    local function moduleLike(t)
+        local nf, nt = 0, 0
+        local ok = pcall(function()
+            for k, v in next, t do
+                if type(v) == "function" then
+                    nf = nf + 1
+                elseif type(v) == "table" then
+                    nt = nt + 1
+                end
+                if nf >= 1 then break end
+            end
+        end)
+        return ok and (nf >= (opts.minFuncs or 1) or (opts.minFuncs == 0 and nt > 0))
+    end
+
+    local enqueue
+
+    local function walkTable(name, t, src, depth, top)
+        if type(t) ~= "table" or visited[t] then return end
+        visited[t] = true
+        nTables = nTables + 1
+        if nTables > opts.maxTables then return end
+
+        -- В очередь попадают только КОРНЕВЫЕ модули (из package.loaded, _G,
+        -- slua). Подтаблицы внутрь очереди не идут: они расписываются внутри
+        -- файла своего модуля. Иначе GameLua.Mod.Foo.Helper попадал в список
+        -- отдельным «модулем» и все функции считались дважды.
+        if top and name and name ~= "" and moduleLike(t) and #queue < opts.maxModules then
+            local key = ldSafe(name)
+            if not byName[key] then
+                byName[key] = true
+                queue[#queue + 1] = { name = name, mod = t, src = src }
+            end
+        end
+
+        if depth > 0 then
+            local cnt = 0
+            pcall(function()
+                for k, v in next, t do
+                    cnt = cnt + 1
+                    if cnt > opts.maxKeys then break end
+                    if type(k) == "string" and type(v) == "table"
+                       and not LD_SKIP[k] and k:sub(1, 2) ~= "__" then
+                        local child = (name and name ~= "") and (name .. "." .. k) or k
+                        walkTable(child, v, src, depth - 1, false)
+                        if nTables > opts.maxTables or #queue >= opts.maxModules then break end
+                    end
+                end
+            end)
+        end
+    end
+
+    -- 1) package.loaded — основной источник настоящих Lua-модулей
+    if type(package) == "table" and type(package.loaded) == "table" then
+        local cnt = 0
+        pcall(function()
+            for name, mod in next, package.loaded do
+                cnt = cnt + 1
+                if cnt > opts.maxKeys then break end
+                if type(name) == "string" and type(mod) == "table"
+                   and not LD_SKIP[name] and name:sub(1, 1) ~= "_" then
+                    walkTable(name, mod, "package.loaded", opts.depth, true)
+                end
+                if nTables > opts.maxTables or #queue >= opts.maxModules then break end
+            end
+        end)
+    end
+
+    -- 2) slua — там лежат загруженные модули без записи в package.loaded
+    if type(slua) == "table" and #queue < opts.maxModules then
+        pcall(function()
+            for _, reg in ipairs({ "module", "loaded", "cache", "regist", "registry",
+                                   "subsystem", "manager" }) do
+                local t = rawget(slua, reg)
+                if type(t) == "table" then
+                    walkTable("slua." .. reg, t, "slua", 2, true)
+                end
+                if nTables > opts.maxTables or #queue >= opts.maxModules then break end
+            end
+        end)
+    end
+
+    -- 3) _G — глобальные таблицы-модули (часть кода живёт прямо в глобалах)
+    if type(_G) == "table" and #queue < opts.maxModules then
+        local cnt = 0
+        pcall(function()
+            for k, v in next, _G do
+                cnt = cnt + 1
+                if cnt > opts.maxKeys then break end
+                if type(k) == "string" and type(v) == "table"
+                   and not LD_SKIP[k] and k:sub(1, 2) ~= "__" then
+                    walkTable(k, v, "_G", opts.depth - 1, true)
+                end
+                if nTables > opts.maxTables or #queue >= opts.maxModules then break end
+            end
+        end)
+    end
+
+    -- 4) фильтр include/exclude по имени модуля
+    if opts.only or opts.skip then
+        local filtered = {}
+        for i = 1, #queue do
+            local e = queue[i]
+            local ln = e.name:lower()
+            local keep = true
+            if opts.only then
+                keep = ln:find(tostring(opts.only):lower(), 1, true) ~= nil
+            end
+            if keep and opts.skip then
+                for j = 1, #opts.skip do
+                    if ln:find(tostring(opts.skip[j]):lower(), 1, true) then keep = false break end
+                end
+            end
+            if keep then filtered[#filtered + 1] = e end
+        end
+        queue = filtered
+    end
+
+    LD.tablesWalked = nTables
+    return queue
+end
+
+-- ---------------------------------------------------------------------------
+-- Дамп одного модуля
+-- ---------------------------------------------------------------------------
+local function ldEntrySummary(e)
+    local nf, nc, nt = 0, 0, 0
+    pcall(function()
+        for k, v in next, e.mod do
+            if type(k) == "string" then
+                local tv = type(v)
+                if tv == "function" then nf = nf + 1
+                elseif tv == "table" then nt = nt + 1
+                else nc = nc + 1 end
+            end
+        end
+    end)
+    return nf, nc, nt
+end
+
+local function ldDumpEntry(e, opts)
+    -- один раз проверяем, не пора ли перестать писать .luac
+    if opts.bytecode and not LD.bcCapped
+       and ((LD.bytes or 0) >= (opts.maxBytes or 314572800)
+            or (LD.bcFiles or 0) >= (opts.maxBcFiles or 20000)) then
+        LD.bcCapped = true
+    end
+    local lines = {}
+    local fnIndex = {}      -- строки для плоского _FUNCTIONS.txt
+    local nf, nc, nt = 0, 0, 0
+    local dumped = 0
+    local bcFiles = 0
+
+    local function w(s) lines[#lines + 1] = s end
+
+    w(string.rep("=", 100))
+    w("MODULE: " .. tostring(e.name))
+    w("SOURCE: " .. tostring(e.src))
+
+    local function dumpFuncGroup(prefix, tbl, kind)
+        local names, cnt = {}, 0
+        local lim = opts.maxFuncsPerModule
+        pcall(function()
+            for k, v in next, tbl do
+                cnt = cnt + 1
+                if cnt > opts.maxKeys then break end
+                if type(k) == "string" and type(v) == "function" then
+                    names[#names + 1] = k
+                end
+            end
+        end)
+        pcall(table.sort, names)
+        local shown = 0
+        for i = 1, #names do
+            local fn = names[i]
+            if shown < lim then
+                local f = nil
+                pcall(function() f = tbl[fn] end)
+                if type(f) == "function" then
+                    shown = shown + 1
+                    nf = nf + 1
+                    local file, ln, args, upv = ldSig(f)
+                    local full = (prefix == "") and fn or (prefix .. "." .. fn)
+                    local bcInfo = ""
+                    if opts.bytecode and not LD.bcCapped
+                       and (LD.bytes or 0) < (opts.maxBytes or 314572800)
+                       and (LD.bcFiles or 0) < (opts.maxBcFiles or 20000) then
+                        local bc = ldDumpFn(f)
+                        if bc then
+                            local bd = ldBcDir()
+                            if bd then
+                                local fname = string.format("%s__%s.luac",
+                                    ldSafe(e.name), ldSafe(full):gsub("%.", "_"))
+                                if ldWriteFile(ldJoin(bd, fname), bc) then
+                                    bcFiles = bcFiles + 1
+                                    LD.bcFiles = (LD.bcFiles or 0) + 1
+                                    LD.files = LD.files + 1
+                                    LD.bytes = LD.bytes + #bc
+                                    bcInfo = string.format("  luac=bc/%s (%dB)", fname, #bc)
+                                end
+                            end
+                        end
+                    elseif opts.hexBytes and opts.hexBytes > 0 then
+                        local bc = ldDumpFn(f)
+                        if bc then
+                            bcInfo = string.format("  bc=%dB %s", #bc, ldHex(bc, opts.hexBytes))
+                            LD.bytes = LD.bytes + #bc
+                        end
+                    end
+                    w(string.format("  %-56s @%s:%s  args=%s%s%s",
+                        full, file, ln, args, upv, bcInfo))
+                    fnIndex[#fnIndex + 1] = string.format("%s.%s\t%s:%s\targs=%s",
+                        tostring(e.name), full, file, ln, args)
+                    dumped = dumped + 1
+                end
+            end
+        end
+        if #names > shown then
+            w(string.format("  ... %d функций не показано (лимит %d)", #names - shown, lim))
+        end
+    end
+
+    -- сами функции модуля
+    dumpFuncGroup("", e.mod, "top")
+
+    -- константы и подтаблицы
+    local consts, tbls = {}, {}
+    pcall(function()
+        for k, v in next, e.mod do
+            if type(k) == "string" then
+                local tv = type(v)
+                if tv == "table" then
+                    if #tbls < 200 and k ~= "__inner_impl" and k ~= "__index" then tbls[#tbls + 1] = k end
+                elseif tv ~= "userdata" and tv ~= "function" then
+                    nc = nc + 1
+                    if #consts < 300 then
+                        consts[#consts + 1] = k .. " = " .. tostring(v)
+                    end
+                end
+            end
+        end
+    end)
+    pcall(table.sort, consts)
+    pcall(table.sort, tbls)
+
+    for i = 1, #consts do w("  [c] " .. consts[i]) end
+    for i = 1, #tbls do
+        local key = tbls[i]
+        local sub = nil
+        pcall(function() sub = e.mod[key] end)
+        if type(sub) == "table" then
+            local sn = 0
+            local okc = pcall(function()
+                for _ in next, sub do
+                    sn = sn + 1
+                    if sn > 5000 then break end
+                end
+            end)
+            local subFuncs = 0
+            pcall(function()
+                for _, v in next, sub do
+                    if type(v) == "function" then subFuncs = subFuncs + 1 end
+                end
+            end)
+            w(string.format("  [t] %s = table(%s)  funcs=%d", key, okc and tostring(sn) or "?", subFuncs))
+            -- функции подтаблиц — на один уровень, это реальный игровой код
+            if opts.subTables ~= false and subFuncs > 0 then
+                dumpFuncGroup(key, sub, "sub")
+            end
+        end
+    end
+
+    -- метатаблица / __index
+    local mt = nil
+    pcall(function() mt = getmetatable(e.mod) end)
+    if type(mt) == "table" then
+        local meta = {}
+        pcall(function()
+            for k, v in next, mt do
+                meta[#meta + 1] = tostring(k) .. "=" .. type(v)
+            end
+        end)
+        if #meta > 0 then w("  [meta] " .. table.concat(meta, " ")) end
+        local idx = nil
+        pcall(function() idx = mt.__index end)
+        if type(idx) == "table" then
+            local idf = {}
+            pcall(function()
+                for k, v in next, idx do
+                    if type(v) == "function" then idf[#idf + 1] = tostring(k) end
+                end
+            end)
+            pcall(table.sort, idf)
+            if #idf > 0 then
+                w("  [index] __index: " .. #idf .. " функций")
+                dumpFuncGroup("__index", idx, "index")
+            end
+        end
+    end
+
+    -- __inner_impl — в slua/UE здесь лежит реальная реализация
+    local inner = nil
+    pcall(function() inner = e.mod.__inner_impl end)
+    if type(inner) == "table" then
+        local inf = 0
+        pcall(function()
+            for _, v in next, inner do
+                if type(v) == "function" then inf = inf + 1 end
+            end
+        end)
+        w("  [inner] __inner_impl: " .. inf .. " функций")
+        dumpFuncGroup("__inner_impl", inner, "inner")
+    end
+
+    w(string.rep("-", 100))
+
+    -- запись файла модуля
+    local dir = ldDir()
+    local written = false
+    local size = 0
+    if dir then
+        local fname = string.format("%03d_%s.txt", LD.mods + 1, ldSafe(e.name))
+        local body = string.format(
+            "-- MODULE: %s\n-- SOURCE: %s\n-- FUNCS: %d  CONSTS: %d  TABLES: %d  BC: %d\n",
+            tostring(e.name), tostring(e.src), nf, nc, nt, bcFiles)
+        local text = body .. table.concat(lines, "\n") .. "\n"
+        local ok, n = ldWriteFile(ldJoin(dir, fname), text)
+        written = ok
+        size = tonumber(n) or 0
+        e.file = fname
+        if ok then
+            LD.files = LD.files + 1
+            LD.bytes = LD.bytes + size
+        end
+    end
+
+    LD.mods = LD.mods + 1
+    LD.funcs = LD.funcs + nf
+    LD.units = dumped
+
+    -- плоский индекс модулей и функций
+    local idxLine = string.format("%-70s funcs=%-5d consts=%-4d tables=%-4d file=%s\n",
+        tostring(e.name), nf, nc, nt, e.file or "-")
+    LD.indexLines[#LD.indexLines + 1] = idxLine
+    if #LD.fnLines < 300000 then
+        for i = 1, #fnIndex do LD.fnLines[#LD.fnLines + 1] = fnIndex[i] end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- Планировщик
+-- ---------------------------------------------------------------------------
+local function ldSchedule(fn, delay)
+    local ok, t = pcall(function() return require("common.time_ticker") end)
+    if ok and type(t) == "table" then
+        local f = t.AddTimerOnce or t.AddTimer
+        if type(f) == "function" then
+            if pcall(f, t, delay or 0.05, fn) then return true end
+            if pcall(f, delay or 0.05, fn) then return true end
+        end
+    end
+    return false
+end
+
+local ldStep
+
+local function ldFinish(state, err)
+    LD.state = state
+    if err then LD.err = tostring(err) end
+    LD.finishedAt = (os and os.time and os.time()) or 0
+    local dir = ldDir()
+    if dir then
+        ldAppendFile(ldJoin(dir, "_INDEX.txt"), table.concat(LD.indexLines, ""))
+        ldAppendFile(ldJoin(dir, "_FUNCTIONS.txt"), table.concat(LD.fnLines, "\n") .. "\n")
+        LD.indexLines = {}
+        LD.fnLines = {}
+        local summary = string.format(
+            "MIRSTAR FULL LUA DUMP v1\nstate=%s\ntime=%s\nmodules=%d\nfunctions=%d\nfiles=%d\nbytes=%d\n" ..
+            "bc_files=%d\nbc_capped=%s\ntables_walked=%d\ndir=%s\nindex=_INDEX.txt\nfunctions=_FUNCTIONS.txt\nerror=%s\n",
+            tostring(state),
+            tostring((os and os.date and os.date("%Y-%m-%d %H:%M:%S")) or "?"),
+            LD.mods, LD.funcs, LD.files, LD.bytes,
+            LD.bcFiles or 0, tostring(LD.bcCapped and "yes" or "no"),
+            LD.walked or 0, tostring(ldDir() or "?"), tostring(LD.err or ""))
+        ldWriteFile(ldJoin(dir, "_SUMMARY.txt"), summary)
+    end
+    LD.walked = LD.idx - 1
+    ldWriteStatus()
+    if type(print) == "function" then
+        pcall(print, string.format("[MirStar] LUA DUMP %s: modules=%d funcs=%d files=%d",
+            tostring(state), LD.mods, LD.funcs, LD.files))
+    end
+end
+
+local function ldRunSlice(cpuBudget)
+    if LD.state ~= "running" then return end
+    local clock = (os and os.clock) or nil
+    local t0 = clock and clock() or 0
+    local processed = 0
+    while LD.idx <= LD.total do
+        local e = LD.queue[LD.idx]
+        LD.idx = LD.idx + 1
+        if e then pcall(ldDumpEntry, e, LD.opts) end
+        processed = processed + 1
+        if LD.cancel then break end
+        if clock then
+            if processed >= 4 and (clock() - t0) >= (cpuBudget or 0.02) then break end
+        elseif processed >= 40 then
+            break
+        end
+    end
+    LD.walked = LD.idx - 1
+    ldWriteStatus()
+
+    if LD.cancel then
+        ldFinish("stopped")
+    elseif LD.idx > LD.total then
+        ldFinish("done")
+    else
+        if not ldSchedule(ldStep, 0.05) then
+            LD.blocking = true
+            ldStep()
+        end
+    end
+end
+
+ldStep = function() pcall(ldRunSlice, LD.opts and LD.opts.cpuPerStep) end
+
+-- ---------------------------------------------------------------------------
+-- Публичный API
+-- ---------------------------------------------------------------------------
+local function ldGet(o, k, default)
+    if o == nil then return default end
+    local v = nil
+    local ok = pcall(function() v = o[k] end)
+    if not ok or v == nil then return default end
+    return v
+end
+
+local function ldNormalize(opts)
+    opts = opts or {}
+    return {
+        maxModules        = tonumber(ldGet(opts, "maxModules")) or 4000,
+        maxTables         = tonumber(ldGet(opts, "maxTables")) or 40000,
+        maxKeys           = tonumber(ldGet(opts, "maxKeys")) or 6000,
+        maxFuncsPerModule = tonumber(ldGet(opts, "maxFuncsPerModule")) or 4000,
+        depth             = tonumber(ldGet(opts, "depth")) or 2,
+        minFuncs          = tonumber(ldGet(opts, "minFuncs")) or 1,
+        bytecode          = ldGet(opts, "bytecode") and true or false,
+        hexBytes          = tonumber(ldGet(opts, "hexBytes")) or 0,
+        subTables         = (ldGet(opts, "subTables", true) == false) and false or true,
+        only              = type(ldGet(opts, "only")) == "string" and ldGet(opts, "only") or nil,
+        skip              = type(ldGet(opts, "skip")) == "table" and ldGet(opts, "skip") or nil,
+        cpuPerStep        = tonumber(ldGet(opts, "cpuPerStep")) or 0.02,
+        sync              = ldGet(opts, "sync") and true or false,
+        -- защита от переполнения диска: байткод всех функций может весить
+        -- сотни мегабайт, поэтому объём и число .luac ограничены
+        maxBytes          = tonumber(ldGet(opts, "maxBytes")) or 314572800,
+        maxBcFiles        = tonumber(ldGet(opts, "maxBcFiles")) or 20000,
+    }
+end
+
+function _G.mirstar_lua_dump(opts)
+    local o = ldNormalize(opts)
+    local dir = ldDir()
+    if not dir then
+        LD.state = "error"
+        LD.err = "no dump dir (C++ side not set)"
+        return "LUA DUMP error: " .. LD.err
+    end
+    if type(io) ~= "table" or type(io.open) ~= "function" then
+        LD.state = "error"
+        LD.err = "io unavailable"
+        ldWriteStatus()
+        return "LUA DUMP error: io unavailable (нет доступа к файлам)"
+    end
+
+    LD.runs = LD.runs + 1
+    LD.opts = o
+    LD.cancel = false
+    LD.blocking = false
+    LD.state = "collecting"
+    LD.mods, LD.funcs, LD.files, LD.bytes = 0, 0, 0, 0
+    LD.bcFiles = 0
+    LD.bcCapped = false
+    LD.err = nil
+    LD.indexLines = {}
+    LD.fnLines = {}
+    LD.statusPath = ldJoin(dir, "_STATUS.txt")
+    LD.startedAt = (os and os.time and os.time()) or 0
+    ldWriteStatus()
+
+    local ok, queue = pcall(ldCollect, o)
+    if not ok then
+        LD.state = "error"
+        LD.err = "collect: " .. tostring(queue)
+        ldWriteStatus()
+        return "LUA DUMP error: " .. tostring(queue)
+    end
+    LD.queue = queue
+    LD.total = #queue
+    LD.idx = 1
+
+    -- начинаем с чистых индексов
+    ldWriteFile(ldJoin(dir, "_INDEX.txt"), "")
+    ldWriteFile(ldJoin(dir, "_FUNCTIONS.txt"), "")
+
+    if LD.total == 0 then
+        ldFinish("empty")
+        return "LUA DUMP: ничего не найдено"
+    end
+
+    LD.state = "running"
+    ldWriteStatus()
+
+    if o.sync then
+        while LD.state == "running" do
+            LD.opts.cpuPerStep = 1e9 -- без ограничения по времени
+            ldRunSlice(1e9)
+            if LD.total > 500 then break end
+        end
+    else
+        if not ldSchedule(ldStep, 0.1) then
+            -- нет таймера — гоним синхронно, но порциями, чтобы не зависнуть
+            LD.blocking = true
+            local guard = 0
+            while LD.state == "running" and guard < 80 do
+                guard = guard + 1
+                ldRunSlice(0.05)
+            end
+        end
+    end
+
+    local summary = string.format(
+        "LUA DUMP: state=%s modules=%d/%d funcs=%d files=%d dir=%s",
+        tostring(LD.state), LD.walked or 0, LD.total, LD.funcs, LD.files, dir)
+    if type(print) == "function" then pcall(print, "[MirStar] " .. summary) end
+    return summary
+end
+
+function _G.mirstar_lua_dump_stop()
+    if LD.state ~= "running" and LD.state ~= "collecting" then return false end
+    LD.cancel = true
+    LD.state = "stopped"
+    ldWriteStatus()
+    return true
+end
+
+function _G.mirstar_lua_dump_status()
+    return string.format("state=%s %d/%d modules=%d funcs=%d files=%d bytes=%d err=%s",
+        tostring(LD.state), LD.walked or 0, LD.total or 0, LD.mods or 0,
+        LD.funcs or 0, LD.files or 0, LD.bytes or 0, tostring(LD.err or "-"))
+end
+
+-- Дамп одного модуля по имени (быстро, без полного обхода).
+function _G.mirstar_lua_dump_module(name, opts)
+    if type(name) ~= "string" or name == "" then return nil end
+    local mod = nil
+    if type(package) == "table" and type(package.loaded) == "table" then
+        mod = rawget(package.loaded, name)
+    end
+    if type(mod) ~= "table" then mod = rawget(_G, name) end
+    if type(mod) ~= "table" then return nil end
+    local o = ldNormalize(opts)
+    LD.opts = o
+    if not LD.indexLines then LD.indexLines = {} end
+    if not LD.fnLines then LD.fnLines = {} end
+    local ok = pcall(ldDumpEntry, { name = name, mod = mod, src = "manual" }, o)
+    if not ok then return nil end
+    return LD.indexLines[#LD.indexLines]
+end
+
+-- Поиск по имени модуля / функции / файла во всех загруженных модулях.
+-- Возвращает таблицу записей: { module=, func=, file=, lines=, args= }
+function _G.mirstar_lua_query(token, opts)
+    local res = {}
+    local ln = tostring(token or ""):lower()
+    if ln == "" then return res end
+    opts = opts or {}
+    local limit = tonumber(ldGet(opts, "limit")) or 500
+    local maxMods = tonumber(ldGet(opts, "maxModules")) or 4000
+    if type(package) ~= "table" or type(package.loaded) ~= "table" then return res end
+    local scanned = 0
+    pcall(function()
+        for name, mod in next, package.loaded do
+            scanned = scanned + 1
+            if scanned > maxMods or #res >= limit then break end
+            if type(name) == "string" and type(mod) == "table" then
+                local nameHit = name:lower():find(ln, 1, true) ~= nil
+                local cnt = 0
+                pcall(function()
+                    for k, v in next, mod do
+                        cnt = cnt + 1
+                        if cnt > 3000 or #res >= limit then break end
+                        if type(k) == "string" and type(v) == "function" then
+                            if nameHit or k:lower():find(ln, 1, true) then
+                                local file, lines, args = ldSig(v)
+                                res[#res + 1] = {
+                                    module = name, func = k,
+                                    file = file, lines = lines, args = args,
+                                }
+                            end
+                        end
+                    end
+                end)
+            end
+        end
+    end)
+    return res
+end
+
+-- Байткод одной функции: сохранить в bc-каталог и вернуть путь.
+function _G.mirstar_lua_save_bytecode(moduleName, funcName)
+    if type(moduleName) ~= "string" or type(funcName) ~= "string" then return nil end
+    local get = _G.mirstar_ac_get_bytecode
+    local bc = nil
+    if type(get) == "function" then
+        bc = get(moduleName, funcName)
+    else
+        local mod = (type(package) == "table" and type(package.loaded) == "table")
+                    and rawget(package.loaded, moduleName) or nil
+        if type(mod) == "table" then
+            local f = rawget(mod, funcName)
+            if type(f) == "function" then bc = ldDumpFn(f) end
+        end
+    end
+    if type(bc) ~= "string" or bc == "" then return nil end
+    local bd = ldBcDir()
+    if not bd then return nil end
+    local fname = string.format("%s__%s.luac", ldSafe(moduleName), ldSafe(funcName):gsub("%.", "_"))
+    local ok = ldWriteFile(ldJoin(bd, fname), bc)
+    if not ok then return nil end
+    return ldJoin(bd, fname)
+end
+
+-- Удобный список «где вообще лежит этот токен»: модули + число функций.
+function _G.mirstar_lua_modules(filter)
+    local out = {}
+    local ln = tostring(filter or ""):lower()
+    if type(package) ~= "table" or type(package.loaded) ~= "table" then return out end
+    local n = 0
+    pcall(function()
+        for name, mod in next, package.loaded do
+            if type(name) == "string" and type(mod) == "table" then
+                if ln == "" or name:lower():find(ln, 1, true) then
+                    local f = 0
+                    pcall(function()
+                        for _, v in next, mod do
+                            if type(v) == "function" then f = f + 1 end
+                        end
+                    end)
+                    n = n + 1
+                    out[#out + 1] = { name = name, funcs = f }
+                    if n >= 2000 then break end
+                end
+            end
+        end
+    end)
+    return out
+end
+
+-- Стадия активации: полный дамп сам по себе не запускаем (это долго и
+-- пишет много файлов) — только готовим состояние и статус.
+local function ldActivate()
+    LD.statusPath = ldStatusPath()
+    if LD.state == nil then LD.state = "idle" end
+    ldWriteStatus()
+    return true
+end
+
+ldActivate()
+-- <<< FULL LUA DUMPER <<<
+
 local modulePatches = {
     ["GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent"] = {
         methods = {
@@ -15179,6 +16058,36 @@ static NSString *MirStarLuaSkinsACDumpAbsPath(void) {
     return [docs stringByAppendingPathComponent:@"MirStar_AC_Dump.txt"];
 }
 
+// ---------------------------------------------------------------------------
+// Полный дамп Lua (весь код игры, не только античит).
+// Каталог и подкаталог байткода создаём здесь: io.open в Lua папок не делает,
+// а писать тысячи файлов в Documents напрямую — свинарник.
+// ---------------------------------------------------------------------------
+static NSString *MirStarLuaSkinsLuaDumpDir(void) {
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
+    return [docs stringByAppendingPathComponent:@"MirStar_LuaDump"];
+}
+
+static NSString *MirStarLuaSkinsLuaDumpBCDir(void) {
+    return [MirStarLuaSkinsLuaDumpDir() stringByAppendingPathComponent:@"bc"];
+}
+
+static NSString *MirStarLuaSkinsLuaDumpStatusPath(void) {
+    return [MirStarLuaSkinsLuaDumpDir() stringByAppendingPathComponent:@"_STATUS.txt"];
+}
+
+static void MirStarLuaSkinsPrepareLuaDumpDirs(bool clean) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dir = MirStarLuaSkinsLuaDumpDir();
+    NSString *bc = MirStarLuaSkinsLuaDumpBCDir();
+    if (clean) {
+        [fm removeItemAtPath:dir error:nil];
+    }
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:bc withIntermediateDirectories:YES attributes:nil error:nil];
+}
+
 static NSString *MirStarLuaSkinsAppVersionKey(void) {
     static NSString * const kMirStarCatalogSchemaTag = @"s4";
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
@@ -16512,8 +17421,17 @@ static void MirStarLuaSkinsPushPathsToLua(void) {
         const char *cUtf = catalogPath.UTF8String ?: "";
         const char *vUtf = appVer.UTF8String ?: "auto";
         const char *bUtf = bootRaw.UTF8String ?: "";
+        // Пути полного дампера Lua: каталог готовим заранее (без clean —
+        // чистим только по кнопке, чтобы не стереть прошлый дамп при инжекте).
+        MirStarLuaSkinsPrepareLuaDumpDirs(false);
+        NSString *ldDirStr = MirStarLuaSkinsLuaDumpDir() ?: @"";
+        NSString *ldBcStr = MirStarLuaSkinsLuaDumpBCDir() ?: @"";
+        const char *ldUtf = ldDirStr.UTF8String ?: "";
+        const char *ldBcUtf = ldBcStr.UTF8String ?: "";
         std::string code = "pcall(function() _G.__MirStarPrefsPath=" + EscapeLuaStringLiteral(pUtf, strlen(pUtf)) +
                            " _G.__MirStarPatchDumpPath=" + EscapeLuaStringLiteral(dUtf, strlen(dUtf)) +
+                           " _G.__MIRSTAR_LUA_DUMP_DIR=" + EscapeLuaStringLiteral(ldUtf, strlen(ldUtf)) +
+                           " _G.__MIRSTAR_LUA_DUMP_BC_DIR=" + EscapeLuaStringLiteral(ldBcUtf, strlen(ldBcUtf)) +
                            " _G.__MirStarCatalogPath=" + EscapeLuaStringLiteral(cUtf, strlen(cUtf)) +
                            " _G.__MirStarAppVer=" + EscapeLuaStringLiteral(vUtf, strlen(vUtf));
         if (bUtf[0]) {
@@ -17470,10 +18388,21 @@ static void MirStarLuaSkinsPrimeBypassEnv(bool clearStatusFile) {
     // Путь отчёта AC-дампера тоже отдаём в Lua: файл пишет сам модуль.
     NSString *acPath = MirStarLuaSkinsACDumpAbsPath();
     const char *acUtf = acPath.UTF8String ?: "";
+    // Каталоги полного дампера Lua — тоже отсюда: перед ручным прогоном
+    // кнопкой они могли ещё не существовать.
+    MirStarLuaSkinsPrepareLuaDumpDirs(false);
+    NSString *ldDirStr = MirStarLuaSkinsLuaDumpDir() ?: @"";
+    NSString *ldBcStr = MirStarLuaSkinsLuaDumpBCDir() ?: @"";
+    const char *ldUtf = ldDirStr.UTF8String ?: "";
+    const char *ldBcUtf = ldBcStr.UTF8String ?: "";
     std::string pre = "pcall(function() _G.__MIRSTAR_BYPASS_STATUS_PATH=" +
                       EscapeLuaStringLiteral(pathUtf, strlen(pathUtf)) +
                       " _G.__MIRSTAR_AC_DUMP_PATH=" +
                       EscapeLuaStringLiteral(acUtf, strlen(acUtf)) +
+                      " _G.__MIRSTAR_LUA_DUMP_DIR=" +
+                      EscapeLuaStringLiteral(ldUtf, strlen(ldUtf)) +
+                      " _G.__MIRSTAR_LUA_DUMP_BC_DIR=" +
+                      EscapeLuaStringLiteral(ldBcUtf, strlen(ldBcUtf)) +
                       " _G._BYPASS_LOADED=nil _G.__MIRSTAR_BYPASS_RUNNING=nil end)\n";
     RunLuaStringWhenSafe(pre.c_str());
 }
@@ -17729,6 +18658,167 @@ bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **
     if (outModules) *outModules = g_bypassStats.acModules;
     if (outFuncs) *outFuncs = g_bypassStats.acFuncs;
     return g_bypassStats.parsed;
+}
+
+// ---------------------------------------------------------------------------
+// ПОЛНЫЙ ДАМП LUA (кнопка FULL LUA DUMP в Memory).
+//   bytecode = false : только метаданные — модули, функции, файл+строки,
+//                      аргументы, upvalue, константы, __index/__inner_impl.
+//   bytecode = true  : то же плюс .luac КАЖДОЙ функции (для unluac).
+// Каталог чистим только по кнопке: при авто-инжекте прошлый дамп не должен
+// исчезать.
+// ---------------------------------------------------------------------------
+namespace {
+struct MirStarLuaDumpSnapshot {
+    int state = 0;   // 0 idle, 1 running, 2 done, 3 failed/stopped
+    int mods = 0;
+    int funcs = 0;
+    int walked = 0;
+    int total = 0;
+    bool parsed = false;
+    char err[160] = {0};
+};
+}
+static MirStarLuaDumpSnapshot g_luaDumpStats;
+static std::mutex g_luaDumpLock;
+
+static int MirStarLuaDumpStateFromToken(NSString *t) {
+    NSString *v = [(t ?: @"") lowercaseString];
+    if ([v isEqualToString:@"running"] || [v isEqualToString:@"collecting"]
+        || [v isEqualToString:@"starting"]) return 1;
+    if ([v isEqualToString:@"done"]) return 2;
+    if ([v isEqualToString:@"error"] || [v isEqualToString:@"stopped"]
+        || [v isEqualToString:@"empty"]) return 3;
+    return 0;
+}
+
+// _STATUS.txt: v1|state|modules|funcs|files|bytes|walked|total|err
+static void MirStarLuaSkinsLoadLuaDumpStats(void) {
+    MirStarLuaDumpSnapshot snap;
+    NSString *path = MirStarLuaSkinsLuaDumpStatusPath();
+    NSString *raw = path ? [NSString stringWithContentsOfFile:path
+                                                     encoding:NSUTF8StringEncoding
+                                                        error:nil] : nil;
+    if (raw.length > 0) {
+        NSString *first = [[raw componentsSeparatedByCharactersInSet:
+                            [NSCharacterSet newlineCharacterSet]] firstObject];
+        NSArray<NSString *> *f = [first componentsSeparatedByString:@"|"];
+        if (f.count >= 8) {
+            snap.state = MirStarLuaDumpStateFromToken(f[1]);
+            snap.mods = f[2].intValue;
+            snap.funcs = f[3].intValue;
+            snap.walked = f[6].intValue;
+            snap.total = f[7].intValue;
+            if (f.count >= 9) {
+                strncpy(snap.err, f[8].UTF8String ?: "", sizeof(snap.err) - 1);
+            }
+            snap.parsed = true;
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_luaDumpLock);
+    g_luaDumpStats = snap;
+}
+
+// Если Lua-модуль ещё не загружен, статус остался бы пустым и кнопка вечно
+// показывала «0/0». Поэтому перед запуском пишем стартовую строку.
+static void MirStarLuaSkinsMarkLuaDumpStarting(void) {
+    NSString *path = MirStarLuaSkinsLuaDumpStatusPath();
+    if (!path) return;
+    [@"v1|starting|0|0|0|0|0|0|" writeToFile:path atomically:YES
+                                     encoding:NSUTF8StringEncoding error:nil];
+}
+
+bool MirStarLuaSkinsRunLuaDump(bool bytecode) {
+    if (pthread_main_np() == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MirStarLuaSkinsRunLuaDump(bytecode);
+        });
+        return true;
+    }
+
+    if (g_luaSkinsInMatch.load(std::memory_order_acquire) || !MirStarLuaSkinsGameInstance()) {
+        NSLog(@"[MirStarLuaSkins] lua dump skipped: Lua runtime not ready (match=%d)",
+              g_luaSkinsInMatch.load(std::memory_order_acquire) ? 1 : 0);
+        return false;
+    }
+
+    (void)MirStarResolveLuaCApi();
+    MirStarLuaSkinsPrepareLuaDumpDirs(true);   // чистый каталог под новый дамп
+    MirStarLuaSkinsMarkLuaDumpStarting();
+
+    NSString *dirStr = MirStarLuaSkinsLuaDumpDir() ?: @"";
+    NSString *bcStr = MirStarLuaSkinsLuaDumpBCDir() ?: @"";
+    const char *dirUtf = dirStr.UTF8String ?: "";
+    const char *bcUtf = bcStr.UTF8String ?: "";
+
+    std::string code = "pcall(function() _G.__MIRSTAR_LUA_DUMP_DIR=" +
+                       EscapeLuaStringLiteral(dirUtf, strlen(dirUtf)) +
+                       " _G.__MIRSTAR_LUA_DUMP_BC_DIR=" +
+                       EscapeLuaStringLiteral(bcUtf, strlen(bcUtf)) +
+                       " end)\n";
+    RunLuaString(code.c_str());
+
+    // Дампер режет работу на порции через common.time_ticker — игровой поток
+    // не встаёт, прогресс кнопка читает из _STATUS.txt.
+    const char *kRun = bytecode
+        ? "pcall(function()\n"
+          "  local f=_G.mirstar_lua_dump\n"
+          "  if type(f)~='function' then _G.MIRSTAR_LUA_DUMP_ERR='lua dumper not loaded' return end\n"
+          "  f({ bytecode = true })\n"
+          "end)\n"
+        : "pcall(function()\n"
+          "  local f=_G.mirstar_lua_dump\n"
+          "  if type(f)~='function' then _G.MIRSTAR_LUA_DUMP_ERR='lua dumper not loaded' return end\n"
+          "  f()\n"
+          "end)\n";
+    const bool ok = RunLuaString(kRun);
+    NSLog(@"[MirStarLuaSkins] full lua dump queued (bytecode=%d) %s", bytecode ? 1 : 0,
+          ok ? "ok" : "failed");
+    return ok;
+}
+
+bool MirStarLuaSkinsStopLuaDump(void) {
+    if (pthread_main_np() == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MirStarLuaSkinsStopLuaDump();
+        });
+        return true;
+    }
+    return RunLuaString("pcall(function() if type(_G.mirstar_lua_dump_stop)=='function' then "
+                        "_G.mirstar_lua_dump_stop() end end)\n");
+}
+
+bool MirStarLuaSkinsGetLuaDumpStats(int *outModules, int *outFuncs, int *outState,
+                                    int *outWalked, int *outTotal, const char **outDir) {
+    // Кнопка опрашивает каждый кадр — файл перечитываем не чаще 4 раз в секунду.
+    static CFAbsoluteTime lastCheck = 0.0;
+    static NSTimeInterval lastMTime = 0.0;
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - lastCheck > 0.25) {
+        lastCheck = now;
+        NSString *path = MirStarLuaSkinsLuaDumpStatusPath();
+        NSDictionary *attrs = path ? [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] : nil;
+        NSDate *mdate = attrs ? attrs[NSFileModificationDate] : nil;
+        const NSTimeInterval mt = mdate ? mdate.timeIntervalSince1970 : 0.0;
+        if (mt != lastMTime) {
+            lastMTime = mt;
+            MirStarLuaSkinsLoadLuaDumpStats();
+        }
+    }
+    static char sDirPath[512] = {0};
+    if (outDir) {
+        NSString *p = MirStarLuaSkinsLuaDumpDir();
+        strncpy(sDirPath, p.UTF8String ?: "", sizeof(sDirPath) - 1);
+        sDirPath[sizeof(sDirPath) - 1] = '\0';
+        *outDir = sDirPath;
+    }
+    std::lock_guard<std::mutex> lock(g_luaDumpLock);
+    if (outModules) *outModules = g_luaDumpStats.mods;
+    if (outFuncs) *outFuncs = g_luaDumpStats.funcs;
+    if (outState) *outState = g_luaDumpStats.state;
+    if (outWalked) *outWalked = g_luaDumpStats.walked;
+    if (outTotal) *outTotal = g_luaDumpStats.total;
+    return g_luaDumpStats.parsed;
 }
 
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
