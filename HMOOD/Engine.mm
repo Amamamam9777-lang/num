@@ -2059,10 +2059,6 @@ if (localPlayer && !isObjectInvalid(localPlayer)) {
                         g_LocalPlayer = localPlayer;
                             g_PlayerController = localPlayerController;
 
-                            // --- SkinHack: скины + (раздел меню SkinHack)
-                            SkinHackTick((void *)localPlayer, (void *)localPlayerController);
-
-                            if (SkinHackEnabled && localPlayer && !isObjectInvalid(localPlayer) && localPlayer->PlayerKey != 0) {
 // --- дешёвая часть, каждый кадр ---
 localPlayerController->AntiCheatManagerComp = 0;
 localPlayerController->bShouldReportAntiCheat = 0;
