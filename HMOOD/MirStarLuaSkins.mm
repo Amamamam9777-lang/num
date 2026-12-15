@@ -49,25 +49,6 @@ void MirStarLuaSkinsSetInMatch(bool inMatch) { (void)inMatch; }
 const char *MirStarLuaSkinsStatusText(void) { return "Skins Disabled"; }
 bool MirStarLuaSkinsRunBypass(void) { return false; }
 int  MirStarLuaSkinsBypassState(void) { return 0; }
-bool MirStarLuaSkinsRunACDump(void) { return false; }
-bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **outPath) {
-    if (outModules) *outModules = 0;
-    if (outFuncs) *outFuncs = 0;
-    if (outPath) *outPath = nullptr;
-    return false;
-}
-bool MirStarLuaSkinsRunLuaDump(bool bytecode) { (void)bytecode; return false; }
-bool MirStarLuaSkinsStopLuaDump(void) { return false; }
-bool MirStarLuaSkinsGetLuaDumpStats(int *outModules, int *outFuncs, int *outState,
-                                    int *outWalked, int *outTotal, const char **outDir) {
-    if (outModules) *outModules = 0;
-    if (outFuncs) *outFuncs = 0;
-    if (outState) *outState = 0;
-    if (outWalked) *outWalked = 0;
-    if (outTotal) *outTotal = 0;
-    if (outDir) *outDir = nullptr;
-    return false;
-}
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
                                    int *outTables, int *outRuns, const char **outFirstError) {
     if (outApplied) *outApplied = 0;
@@ -10517,25 +10498,170 @@ static const char kMirStarBypass[] = R"MIRSTAR(
 if _G._BYPASS_LOADED then return end
 _G._BYPASS_LOADED = true
 
--- Защита от двойного входа (инжект + кнопка в меню одновременно).
--- Через 3 секунды флаг сам «протухает», поэтому зависший прогон не блокирует
--- модуль до перезапуска игры, как это было раньше с _BYPASS_LOADED.
+-- Через 3 секунды флаг «протухает», чтобы зависший прогон не блокировал
+-- модуль до перезапуска игры.
 local __now = (os and os.time and os.time()) or 0
 local __running = _G.__MIRSTAR_BYPASS_RUNNING
 if type(__running) == "number" and __now > 0 and (__now - __running) < 3 then return end
 _G.__MIRSTAR_BYPASS_RUNNING = __now
 
--- ===== статистика прогона (её читает кнопка в меню) =====
+-- ============================================================================
+-- 1) КОНФИГУРАЦИЯ
+-- ============================================================================
+-- Всё можно переопределить до загрузки: _G.MirStarConfig = { antiBan = false }
+local CFG = _G.MirStarConfig
+if type(CFG) ~= "table" then CFG = {} end
+
+local function cfgGet(key, def)
+    local v = CFG[key]
+    if v == nil then return def end
+    return v
+end
+
+CFG.version              = cfgGet("version", "3.0")
+CFG.build                = cfgGet("build", "12-15 PAK-V1")
+CFG.killAntiCheat        = cfgGet("killAntiCheat", true)     -- весь античит
+CFG.killPakChecks        = cfgGet("killPakChecks", true)     -- проверки pak-файлов
+CFG.antiBan              = cfgGet("antiBan", true)           -- антибан-слой
+CFG.blockPackets         = cfgGet("blockPackets", true)      -- гасить пакеты отчётов
+CFG.killTelemetry        = cfgGet("killTelemetry", true)     -- TLog/CrashSight/Bugly...
+CFG.selfHeal             = cfgGet("selfHeal", true)          -- переприменение
+CFG.selfHealInterval     = cfgGet("selfHealInterval", 45)    -- сек
+CFG.netBlocker           = cfgGet("netBlocker", false)       -- тяжёлый блокер хостов
+CFG.killGlobals          = cfgGet("killGlobals", false)      -- резать глобалы (опасно)
+CFG.nativeHooks          = cfgGet("nativeHooks", false)      -- memcpy/strstr и т.п.
+CFG.autoDump             = cfgGet("autoDump", false)         -- авто-дамп Lua при старте
+CFG.verbose              = cfgGet("verbose", false)
+_G.MirStarConfig = CFG
+
+-- ============================================================================
+-- 2) ЛИЦЕНЗИЯ / ПРИВЕТСТВИЕ
+-- ============================================================================
+local EXPIRY_YEAR, EXPIRY_MONTH, EXPIRY_DAY = 2027, 11, 34
+local EXPIRY_HOUR, EXPIRY_MIN, EXPIRY_SEC = 23, 59, 59
+
+local function checkLicenseAndShowMessage()
+    local okTime, expiryTime = pcall(os.time, {
+        year = EXPIRY_YEAR, month = EXPIRY_MONTH, day = EXPIRY_DAY,
+        hour = EXPIRY_HOUR, min = EXPIRY_MIN, sec = EXPIRY_SEC,
+    })
+    if not okTime or type(expiryTime) ~= "number" then return true end
+
+    local now = os.time()
+    local msgBox = package.loaded["client.slua.logic.common.logic_common_msg_box"]
+    if not msgBox then
+        local ok, loaded = pcall(require, "client.slua.logic.common.logic_common_msg_box")
+        if ok then msgBox = loaded end
+    end
+
+    local expiryText = string.format("%04d/%02d/%02d - %02d:%02d",
+        EXPIRY_YEAR, EXPIRY_MONTH, EXPIRY_DAY, EXPIRY_HOUR, EXPIRY_MIN)
+
+    if expiryTime < now then
+        pcall(function()
+            if msgBox and msgBox.Show then
+                msgBox.Show(4, "STATUS ALERT",
+                    " VIP BYPASS\n\n● STATUS: EXPIRED\n\n● انتهت الصلاحية في:\n" ..
+                    expiryText .. "\n\n● Contact: @b33noo", function() end)
+            end
+        end)
+        return false
+    end
+
+    if not _G.WelcomeShown then
+        local remaining = expiryTime - now
+        local days = math.floor(remaining / 86400)
+        local hours = math.floor((remaining % 86400) / 3600)
+        local minutes = math.floor((remaining % 3600) / 60)
+        local remainingText = string.format("%d يوم / %d ساعة / %d دقيقة", days, hours, minutes)
+
+        pcall(function()
+            if msgBox and msgBox.Show then
+                msgBox.Show(4, "حماية بلكية ",
+                    "تم تفعيل الحماية ✔\n\n📅 تاريخ الانتهاء:\n" .. expiryText ..
+                    "\n\n⏳ الوقت المتبقي:\n" .. remainingText ..
+                    "\n\n● العضو بذكاء\n● لا تتخطي 10 كيل", function() end)
+            end
+            _G.WelcomeShown = true
+        end)
+    end
+
+    return true
+end
+
+local licenseOk = checkLicenseAndShowMessage()
+
+-- ============================================================================
+-- 3) БАЗОВЫЕ ХЕЛПЕРЫ  (Lua 5.3)
+-- ============================================================================
+local noop            = function() return true end
+local retTrue         = function() return true end
+local retFalse        = function() return false end
+local retZero         = function() return 0 end
+local retEmpty        = function() return {} end
+local retNil          = function() return nil end
+local retEmptyString  = function() return "" end
+
+-- Нулевой MD5: его возвращают все подменённые хеш-функции
+local ZERO_MD5 = "00000000000000000000000000000000"
+
+local function log(...)
+    if not CFG.verbose then return end
+    if type(print) ~= "function" then return end
+    pcall(print, "[MirStar]", ...)
+end
+
+-- Безопасный require: не бросает, возвращает nil при ошибке.
+local function safe_require(path)
+    if type(path) ~= "string" or path == "" then return nil end
+    local ok, mod = pcall(require, path)
+    if ok then return mod end
+    return nil
+end
+
+-- Проверка валидности UObject (slua.isValid может отсутствовать)
+local sluaIsValid = (type(slua) == "table" and type(slua.isValid) == "function") and slua.isValid or nil
+local function isValidObj(o)
+    if o == nil then return false end
+    if sluaIsValid then
+        local ok, r = pcall(sluaIsValid, o)
+        if ok then return r and true or false end
+    end
+    return true
+end
+
+local function getPlayerController()
+    local hud = rawget(_G, "slua_GameFrontendHUD")
+    if type(hud) == "table" and type(hud.GetPlayerController) == "function" then
+        local ok, pc = pcall(hud.GetPlayerController, hud)
+        if ok then return pc end
+    end
+    return nil
+end
+
+local function getPlayerPawn()
+    local pc = getPlayerController()
+    if not isValidObj(pc) then return nil end
+    local ok, pawn = pcall(function() return pc.Pawn or pc.K2_GetPawn(pc) end)
+    if ok then return pawn end
+    return nil
+end
+
+-- ============================================================================
+-- 4) СТАТИСТИКА ПРОГОНА (её читает меню)
+-- ============================================================================
 local S = _G.MIRSTAR_BYPASS_STATS
 if type(S) ~= "table" then S = {} end
-S.version = 2
-S.runs = (S.runs or 0) + 1
-S.applied = 0
-S.failed = 0
-S.modules = 0
+S.version      = 3
+S.runs         = (tonumber(S.runs) or 0) + 1
+S.applied      = 0
+S.failed       = 0
+S.modules      = 0
 S.global_tables = 0
-S.errors = {}
-S.stages = {}
+S.pak          = 0
+S.antiban      = 0
+S.errors       = {}
+S.stages       = {}
 _G.MIRSTAR_BYPASS_STATS = S
 
 local function note(name, ok, err)
@@ -10553,49 +10679,26 @@ end
 local function stage(name, fn, ...)
     local ok, err = pcall(fn, ...)
     note(name, ok, err)
+    if CFG.verbose and not ok then log("stage failed", name, err) end
     return ok
 end
 
-local noop = function() return true end
-local retFalse = function() return false end
-local retZero = function() return 0 end
-local retEmpty = function() return {} end
-local retTrue = function() return true end
-local retEmptyString = function() return "" end
-local safe_require = function(path) local ok, mod = pcall(require, path); return ok and mod or nil end
--- slua может быть ещё не готов в момент запуска: раньше строка ниже валила весь чанк
--- (и _BYPASS_LOADED оставался true -> модуль больше никогда не запускался до перезапуска игры)
-local isValid = (slua and slua.isValid) or function() return true end
-
--- ===== общие безопасные хелперы =====
-local function isValidObj(o)
-    if o == nil then return false end
-    if slua and slua.isValid then
-        local ok, r = pcall(slua.isValid, o)
-        if ok then return r and true or false end
-    end
-    return true
-end
-
-local function getPlayerController()
-    local hud = rawget(_G, "slua_GameFrontendHUD")
-    if hud and type(hud.GetPlayerController) == "function" then
-        local ok, pc = pcall(hud.GetPlayerController, hud)
-        if ok then return pc end
-    end
-    return nil
-end
-
--- Что можно глушить в подсистемах по имени метода.
--- Раньше сюда попадало всё, где есть Send/Flow/Record — включая сетевой код
--- игры, из-за чего ловили дисконнекты. Теперь только security-токены.
+-- ============================================================================
+-- 5) КЛАССИФИКАТОР SECURITY-МЕТОДОВ
+-- ============================================================================
+-- Глушим только то, что реально относится к античиту. Раньше сюда попадало
+-- всё, где есть Send/Flow/Record — включая сетевой код игры (дисконнекты).
 local SECURITY_TOKENS = {
     "report", "upload", "verify", "validat", "check", "scan", "detect", "trace",
     "tlog", "telemetry", "exception", "security", "flag", "ban", "compliance",
     "integrity", "cheat", "punish", "kick", "inspect", "notify", "replay",
-    "record", "collect", "flow",
+    "record", "collect", "flow", "anticheat", "tss", "corona", "higgs",
+    "hawk", "shootverify", "bullettss", "anosdk", "avatarcheck", "memoryscan",
+    "mprotect", "ptrace", "frida", "emulator", "signature", "md5", "crc",
 }
+
 local BLOCKED_METHOD_TOKENS = { "input", "movement", "packet", "rpc", "timer" }
+
 local DANGEROUS_METHODS = {
     Init = true, OnInit = true, OnTick = true, Tick = true, Update = true,
     AddGameTimer = true, RemoveGameTimer = true, GetGameTimer = true, ClearGameTimer = true,
@@ -10628,25 +10731,105 @@ local function isSecurityMethod(k)
 end
 
 -- ============================================================================
--- AC LOGGER / DUMPER v1 — находит и полностью раздевает модули античита
+-- 6) БЛОКИРУЕМЫЕ ПАКЕТЫ / RPC
 -- ============================================================================
--- Что делает:
---   * обходит package.loaded, _G, slua и вложенные реестры (module/loaded/
---     cache/regist/subsystem/manager/security/logic/game/client);
---   * находит модули античита по токенам (tss, anosdk, corona, shootverify,
---     bullettss, tssmanager, higgs, hawkeye, anticheat, security, integrity,
---     verify, detect, ban, punish, inspect, patrol, report, tlog, telemetry,
---     crashsight, bugly, beacon, gokuba, emulator, mprotect, ptrace, md5,
---     hash, pak, signature, avatarcheck, memoryscan, sdk ...);
---   * по каждому модулю печатает ПОЛНОЕ имя, все функции (имя, файл, строки,
---     число аргументов, upvalue, размер и hex-дамп байткода), поля-константы,
---     метатаблицу, __index и __inner_impl;
---   * помечает [+] уже пропатченные функции и [ ] ещё НЕ пропатченные —
---     это и есть «дополнительные» функции античита;
---   * печатает готовый фрагмент modulePatches для копипаста;
---   * отчёт: сводка в _G.MIRSTAR_AC_DUMP + файл _G.__MIRSTAR_AC_DUMP_PATH.
--- Ручной запуск: _G.mirstar_ac_dump()   /   _G.mirstar_ac_query("tss")
--- ============================================================================
+-- Всё, что клиент шлёт на сервер «про игрока». Гасим на уровне SendPacket и
+-- SendRPC: до сервера не доходит — банить не за что.
+local BLOCKED_PACKETS = {
+    -- Отчёты о поведении / атаках / движении
+    ReportAttackFlow = true, ReportSecAttackFlow = true, ReportFireArms = true,
+    ReportVerifyInfoFlow = true, ReportMrpcsFlow = true, ReportPlayerBehavior = true,
+    ReportTeammatHurt = true, ReportPlayerMoveRoute = true, ReportPlayerPosition = true,
+    ReportSecVehicleMoveFlow = true, ReportVehicleMoveFlow = true, ReportSecTgameMovingFlow = true,
+    ReportAimFlow = true, ReportHitFlow = true, ReportCircleFlow = true,
+    ReportMisKillByTeammate = true, ReportForbitPick = true, ReportEquipmentFlow = true,
+    ReportParachuteData = true, report_parachute_data = true,
+    ReportPlayersPing = true, report_players_ping = true,
+    ReportPlayerIP = true, report_player_ip = true,
+    ReportDSNetSaturation = true, report_net_saturate = true,
+    ReportNetContinuousSaturate = true, ReportDSNetRate = true,
+    ReportPlayerFramePingRecord = true,
+    -- Явные читерские флоу
+    report_speed_hack = true, report_wall_hack = true, report_aim_bot = true,
+    report_esp_usage = true, report_modded_files = true,
+    detect_cheat = true, ban_player = true, client_anti_cheat_report = true,
+    -- TSS / ANO SDK
+    on_tss_sdk_anti_data = true, tss_sdk_report = true,
+    ClientSecMrpcsFlow = true, MrpcsData = true,
+    CheckReportSecAttackFlow = true, CheckReportSecAttackFlowWithAttackFlow = true,
+    -- CoronaLab
+    RPC_ClientCoronaLab = true, CoronaLabReport = true, CoronaLabData = true,
+    -- Безопасность / MRPCS
+    PlayerSecurityInfo = true, ReportSecurityInfo = true, SendSecurityData = true,
+    ClientCircleFlow = true,
+    IsEnableReportMrpcsInCircleFlow = true, IsEnableReportMrpcsInPartCircleFlow = true,
+    -- Модификаторы / симуляция
+    bReportedModifierException = true, ReportModifierException = true,
+    RPC_Server_ReportSimulateCharacterLocation = true, ReportSimulateCharacterLocation = true,
+    -- Стрельба / попадания
+    RPC_Client_ShootVertifyRes = true, BulletHitInfoUploadData = true,
+    ShootVerifyFailed = true, report_unrealnet_exception = true,
+    -- SwiftHawk
+    SwiftHawk = true, ClientSwiftHawk = true, ClientSwiftHawkWithParams = true,
+    SwiftHawkReport = true, SwiftHawkData = true,
+    -- Общие античит-отчёты
+    AntiCheatReport = true, CheatDetection = true, ViolationReport = true,
+    SecurityViolation = true, IntegrityCheck = true, SignatureVerify = true,
+    -- Баны
+    offline_ban_check = true, online_ban_check = true, data_check_failed = true,
+    request_account_ban_status = true, report_ban_status = true,
+    check_offline_ban = true, sync_ban_penalty = true,
+    -- Расширение из дампа
+    cheat_warn_notify = true, player_cheat_state_notify = true,
+    busi_security_info_notify = true, notify_ban_info = true, notify_punish = true,
+    ReportCheatFlow = true, ReportHawkEyeFlow = true, ReportInspectorFlow = true,
+    ReportMemoryScan = true, ReportEmulator = true, ReportHook = true,
+    ReportSimulator = true, ReportDebugger = true, ReportFrida = true,
+    ReportFileCheck = true, ReportPakCheck = true, ReportMD5 = true,
+    ReportAvatarCheck = true, ReportScreenshotFlow = true,
+    ClientAntiDataReport = true, AntiDataUpload = true, AntiDataFlow = true,
+    ReportAntiData = true, ReportTssData = true, ReportAnoData = true,
+    ReportGokuba = true, ReportBeacon = true, ReportBugly = true, ReportCrash = true,
+}
+
+local BLOCKED_RPCS = {
+    RPC_Server_ClientSecMrpcsFlow = true,
+    RPC_Server_SwiftHawk = true,
+    RPC_Server_ClientSwiftHawkWithParams = true,
+    RPC_Server_ReportSimulateCharacterLocation = true,
+    RPC_Client_ShootVertifyRes = true,
+    RPC_ClientCoronaLab = true,
+    RPC_Server_ReportCheat = true,
+    RPC_Server_ReportHawkEye = true,
+    RPC_Server_ReportInspector = true,
+    RPC_Server_ReportAntiData = true,
+    RPC_Server_ReportTssData = true,
+    RPC_Server_ReportMemory = true,
+    RPC_Server_ReportEmulator = true,
+    RPC_Server_ReportHook = true,
+    RPC_Server_ClientBan = true,
+    RPC_Client_NotifyBan = true,
+    RPC_Client_NotifyPunish = true,
+    RPC_Client_SyncBanID = true,
+    RPC_Client_SyncBanInfo = true,
+    RPC_Server_ReportViolation = true,
+    RPC_Server_ReportIntegrity = true,
+    RPC_Server_ReportPak = true,
+    RPC_Server_ReportFile = true,
+    RPC_Server_ReportScreenshot = true,
+    ServerRPC_HawkReportCheat = true,
+    ServerRPC_RequestImprison = true,
+    ServerRPC_SecReportReconcile = true,
+    ClientRPC_SyncBanID = true,
+    ClientRPC_NotifyBan = true,
+    ClientRPC_NotifyPunish = true,
+    ClientRPC_NotifyIllegalProgram = true,
+    ClientRPC_SyncFatalDamagerMap = true,
+}
+
+-- Отдаём наружу для внешних скриптов/меню
+_G.MIRSTAR_BLOCKED_PACKETS = BLOCKED_PACKETS
+_G.MIRSTAR_BLOCKED_RPCS = BLOCKED_RPCS
 local ACD = _G.MIRSTAR_AC_DUMP
 if type(ACD) ~= "table" then ACD = {} end
 ACD.version = 1
@@ -12110,8 +12293,6 @@ local function ldActivate()
 end
 
 ldActivate()
--- <<< FULL LUA DUMPER <<<
-
 local modulePatches = {
     ["GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent"] = {
         methods = {
@@ -12891,6 +13072,230 @@ local modulePatches = {
     },
 }
 
+-- ============================================================================
+-- СЛОЙ 2: покрытие из дампа античита (MirStar_AC_Dump)
+-- Дамп: 742 уникальных модуля, 1921 функций. Здесь — только реальный античит.
+-- Конфиги, UI, логин, чат, магазин, сетевые протоколы — не трогаем.
+-- ============================================================================
+local AC_PATCHES = {
+    ["GameLua.Mod.BaseMod.Client.Ban.ClientBanLogic"] = {
+        methods = {
+            OnNotifyWarningTips = noop, OnRealTimeVoiceBanNotify = noop, OnSyncBanInfo = noop, OnSyncMicPreFilter = noop, OnSyncMicSuspicious = noop, OnVoiceBanNotify = noop, OnVoiceBanSuccess = noop, OnVoiceSwitchNotify = noop, PostBannedNotif = noop, ReqBanInfo = noop,
+        },
+        retvals = { IsBanned = retFalse },
+    },
+    ["GameLua.Mod.BaseMod.Client.ClientTLog.ClientTLogManager"] = {
+        methods = {
+            AddValTLog = noop, AddValueByIndex = noop, AddValueByKey = noop, OnInit = noop, OnReceiveBattleResults = noop, OnRelease = noop, SendReportLobby = noop, SetValTLog = noop, SetValueByIndex = noop, SetValueByKey = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Client.ClientTLog.ClientTLogUtil"] = {
+        methods = {
+            ReportCommonTLogDataByBRPhase = noop, ReportGeneralCountByBRPhase = noop, ReportGeneralCountByParachutePhase = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Client.InspectionSystem.InspectionSystemReportClientLogicSubsystem"] = {
+        methods = {
+            OnInit = noop, OnRelease = noop, ReportEnemy = noop, SendKickOutOneTeam = noop, SendReportToInspector = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Client.Security.ClientReportPlayerSubsystem"] = {
+        methods = {
+            OnInit = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Client.Security.Credit.ClientInGameCreditLogic"] = {
+        methods = {
+            SetFirstExitTeamBeforeBoardingReturnLobbyNoticeEnabled = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Client.Security.Gokuba"] = {
+        methods = {
+            InitGokubaLogic = noop, OnControllerBeginPlay = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Client.Security.HawkEyeSpectate.ClientHawkEyePatrolSubsystem"] = {
+        methods = {
+            CheckShowReportedTips = noop, ClearNextPatrolOvertimeTimer = noop, InitHawkEyePatrolSubsystem = noop, OnClickBottomRightOpenReportWindow = noop, OnClickLowerLeftExitWatching = noop, OnRelease = noop, OnShowWatchEndedTips = noop, ReportCheat = noop, RequestImprison = noop, SendReportTLog = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Client.Stats.OperationalStatsSubsystem"] = {
+        methods = {
+            AddOperationalStats = noop, HandleEnterFighting = noop, HandleTouchBegin = noop, HandleTouchEnd = noop, OnBattleResult = noop, OnInit = noop, OnRelease = noop, ReportOperationalStats = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Common.Security.FriendlyBehavior"] = {
+        methods = {
+            ResetCacheDataFromGameState = noop, ResetCacheDataFromPlayerState = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent"] = {
+        methods = {
+            OnBattleResult = noop, OnGameModeType = noop, OnLogin = noop, RecordStrategyTimestampInReplay = noop, SendAntiDataFlow = noop, SendFingerTouchFlow = noop, SendHisarData = noop, SendHitFireBtnFlow = noop, SetClientAlertWindowEnabled = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Common.Security.ReportPlayerUtils"] = {
+        methods = {
+            RecordFatalDamager = noop, RecordFatalDamagerReconnect = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Common.Security.SecurityCommonUtils"] = {
+        methods = {
+            ClearTimerByMemberName = noop, LogIf = noop, RunCallback = noop, SetBoolMember = noop, SetFunctionMember = noop, SetNumberMember = noop, SetStringMember = noop, SetTableMember = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.Common.Security.SecurityNotifyPCFeature"] = {
+        methods = {
+            Notify = noop, SyncBanInfo = noop,
+        },
+    },
+    ["GameLua.Mod.BaseMod.DS.Security.DSReportPlayerSubsystem"] = {
+        methods = {
+            OnInit = noop,
+        },
+    },
+    ["client.common.pak_util"] = {
+        methods = {
+            CheckAndDownloadWithCallback = noop,
+        },
+    },
+    ["client.logic.login.logic_tt_ban"] = {
+        methods = {
+            CheckIfCanCreateRole = noop, ReportForbidRegist = noop,
+        },
+    },
+    ["client.slua.logic.security.logic_ext_sim_match_ban"] = {
+        methods = {
+            CheckTeamMembers = noop, OnBanInfoNotify = noop, OnPostSwitchGameStatus = noop, OnSyncPlayerBan = noop, OnTeamMemberBanNotify = noop,
+        },
+    },
+    ["client.slua.logic.download.report.puffer_tlog"] = {
+        methods = {
+            RecordDownloadPopupStartTime = noop, ReportDownloadResult = noop, ReportEvent = noop, ReportODPAKError = noop, ReportODPTDError = noop, ReportSkinError = noop, SendTLog = noop,
+        },
+    },
+    ["client.slua.logic.download.report.logic_lobby_downloader_tlog"] = {
+        methods = {
+            ReportApplyNewDownloadPlan = noop, ReportDownloadAllWarn = noop, ReportDownloadByPreference = noop, ReportDownloadMainUIDownloadPage = noop, ReportItemDownloaded = noop, ReportResourceSnapShot = noop, ReportSelectSmartDownloadPlan = noop, ReportSmartDownloadQueueBegin = noop, ReportSmartDownloadQueueEnd = noop, ReportSmartDownloadWakeUp = noop,
+        },
+    },
+    ["client.slua.logic.match.logic_ping_delay_report"] = {
+        methods = {
+            OnInitialize = noop, OnLogOut = noop, OnPostSwitchGameStatus = noop, ResetData = noop,
+        },
+    },
+    ["client.slua.logic.mode_selection.logic_report_enter_game"] = {
+        methods = {
+            ReportWhenEnterGame = noop,
+        },
+    },
+    ["client.slua.logic.report.ReportPlatformCrashKit"] = {
+        methods = {
+            AddServerTimeToCrashContext = noop, Init = noop, Send = noop, SendWithCustomData = noop, SetXpcallLimit = noop, StartXPCallTest = noop, StopXPCallTest = noop,
+        },
+    },
+    ["client.slua.logic.return_activity.logic_return_tlog_report"] = {
+        methods = {
+            ClearTLogData = noop, OnDestroy = noop, OnLogOut = noop, OnPostSwitchGameStatus = noop, OnPreSwitchGameStatus = noop, ReportReturnTLogEvent = noop, SendExposeReq = noop, SetCackCycleID = noop,
+        },
+    },
+    ["client.slua.data.BasicData.BasicDataTLogReport"] = {
+        methods = {
+            OnImmediateReqMsg = noop, OnMergeReqMsg = noop, OnSendBatchReqMsg = noop, send_report_event_duration_log = noop,
+        },
+    },
+    ["client.slua.config.tlog.tlog_report_utils"] = {
+        methods = {
+            ReportTLogEvent = noop, SetBusinessReportEnable = noop, SetMarketStayUpdateEnable = noop, SetTlogBeginType = noop, SetTlogEndType = noop,
+        },
+    },
+}
+
+-- Слияние с курируемой таблицей: курируемые записи имеют приоритет, но
+-- недостающие методы/ретурны из дампа ДОБАВЛЯЕМ (иначе, например, IsBanned
+-- остаётся родным и показывает экран бана).
+for __name, __cfg in pairs(AC_PATCHES) do
+    local __cur = modulePatches[__name]
+    if __cur == nil then
+        modulePatches[__name] = __cfg
+    else
+        __cur.methods = __cur.methods or {}
+        __cur.retvals = __cur.retvals or {}
+        for __k, __v in pairs(__cfg.methods or {}) do
+            if __cur.methods[__k] == nil then __cur.methods[__k] = __v end
+        end
+        for __k, __v in pairs(__cfg.retvals or {}) do
+            if __cur.retvals[__k] == nil then __cur.retvals[__k] = __v end
+        end
+    end
+end
+_G.MIRSTAR_AC_PATCHES = AC_PATCHES
+
+local PAK_MODULE_PATCHES = {
+    ["GameLua.Mod.BaseMod.Common.Security.PakIntegrityChecker"] = {
+        methods = {
+            ShowPakMismatchAlert = noop, ReportMismatch = noop, OnPakMismatch = noop,
+            StartCheck = noop, CheckAll = noop, OnInit = noop, OnRelease = noop,
+        },
+        retvals = {
+            Verify = retFalse, CheckPakFile = retZero, GetPakStatus = retZero,
+            IsPakValid = retTrue, IsMismatch = retFalse, CheckIntegrity = retTrue,
+        },
+        fields = { bPakValid = true, bMismatch = false },
+    },
+    ["client.slua.logic.pak.logic_pak_verify"] = {
+        methods = { ReportMismatch = noop, OnPakMismatch = noop, ShowAlert = noop },
+        retvals = {
+            Verify = retFalse, CheckPakFile = retZero, GetPakStatus = retZero,
+            IsPakValid = retTrue, CheckIntegrity = retTrue, GetPakMD5 = function() return ZERO_MD5 end,
+            GetFileMD5 = function() return ZERO_MD5 end,
+        },
+    },
+    ["client.common.pak_util"] = {
+        -- ВАЖНО: качалку (Download*) не трогаем, только проверки.
+        retvals = {
+            IsFileExist = retTrue,
+            IsVideoFileExist = retTrue,
+            IsMapExist = retTrue,
+            IsPufferDownloaded = retTrue,
+            IsPufferDownloadedByPathList = retTrue,
+            IsPakDownloadedOrExistByPakName = retTrue,
+            IsRelatedPakExistByItemID = retTrue,
+            IsTextureDownloadedByPath = retTrue,
+            CheckFileMD5 = retTrue,
+            VerifyAll = retTrue,
+        },
+    },
+    ["common.file_hash_checker"] = {
+        retvals = {
+            CheckFileMD5 = retTrue, VerifyAll = retTrue,
+            GetHash = function() return "BYPASS" end,
+            CheckFileHash = retTrue, VerifyFile = retTrue,
+        },
+    },
+    ["TssSdk"] = {
+        retvals = {
+            GetFileMD5 = function() return "BYPASS" end,
+            VerifyFileSignature = retTrue,
+            VerifyFile = retTrue,
+            CheckFileIntegrity = retTrue,
+        },
+    },
+}
+
+for __name, __cfg in pairs(PAK_MODULE_PATCHES) do
+    if modulePatches[__name] == nil then
+        modulePatches[__name] = __cfg
+    else
+        -- дополняем курируемую запись, не затирая её
+        local cur = modulePatches[__name]
+        cur.methods = cur.methods or {}
+        cur.retvals = cur.retvals or {}
+        for k, v in pairs(__cfg.methods or {}) do cur.methods[k] = cur.methods[k] or v end
+        for k, v in pairs(__cfg.retvals or {}) do cur.retvals[k] = cur.retvals[k] or v end
+    end
+end
+
 -- Hook require/import
 local originalRequire = _G.__MIRSTAR_ORIG_REQUIRE or require
 _G.__MIRSTAR_ORIG_REQUIRE = originalRequire
@@ -12899,13 +13304,16 @@ local function hookedRequire(name)
     if mod == nil then return mod end
     if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
     if modulePatches[name] then
-        local cfg = modulePatches[name]
-        if cfg.custom then pcall(cfg.custom, mod)
-        elseif not cfg.global then
-            if cfg.methods then for k, v in pairs(cfg.methods) do if type(mod[k]) == "function" then mod[k] = v end end end
-            if cfg.retvals then for k, v in pairs(cfg.retvals) do if type(mod[k]) == "function" then mod[k] = v end end end
-            if cfg.fields then for k, v in pairs(cfg.fields) do if mod[k] ~= nil then mod[k] = v end end end
-        end
+        -- всё внутри pcall: ошибка патча не должна ломать require игры
+        pcall(function()
+            local cfg = modulePatches[name]
+            if cfg.custom then pcall(cfg.custom, mod)
+            elseif not cfg.global then
+                if cfg.methods then for k, v in pairs(cfg.methods) do if type(mod[k]) == "function" then mod[k] = v end end end
+                if cfg.retvals then for k, v in pairs(cfg.retvals) do if type(mod[k]) == "function" then mod[k] = v end end end
+                if cfg.fields then for k, v in pairs(cfg.fields) do if mod[k] ~= nil then mod[k] = v end end end
+            end
+        end)
     end
     return mod
 end
@@ -12919,13 +13327,15 @@ if type(originalImport) == "function" then
         if mod == nil then return mod end
         if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
         if modulePatches[name] then
-            local cfg = modulePatches[name]
-            if cfg.custom then pcall(cfg.custom, mod)
-            elseif not cfg.global then
-                if cfg.methods then for k, v in pairs(cfg.methods) do if type(mod[k]) == "function" then mod[k] = v end end end
-                if cfg.retvals then for k, v in pairs(cfg.retvals) do if type(mod[k]) == "function" then mod[k] = v end end end
-                if cfg.fields then for k, v in pairs(cfg.fields) do if mod[k] ~= nil then mod[k] = v end end end
-            end
+            pcall(function()
+                local cfg = modulePatches[name]
+                if cfg.custom then pcall(cfg.custom, mod)
+                elseif not cfg.global then
+                    if cfg.methods then for k, v in pairs(cfg.methods) do if type(mod[k]) == "function" then mod[k] = v end end end
+                    if cfg.retvals then for k, v in pairs(cfg.retvals) do if type(mod[k]) == "function" then mod[k] = v end end end
+                    if cfg.fields then for k, v in pairs(cfg.fields) do if mod[k] ~= nil then mod[k] = v end end end
+                end
+            end)
         end
         return mod
     end
@@ -14465,6 +14875,137 @@ local function patchByName(name, mod)
 end
 
 -- ---------------------------------------------------------------------------
+-- УНИВЕРСАЛЬНЫЙ ПРОХОД ПО АНТИЧИТ-МОДУЛЯМ
+-- ---------------------------------------------------------------------------
+-- Дамп показал 742 модуля. Явных записей в modulePatches хватает не на все:
+-- часть модулей называется «безобидно» (logic_main), часть грузится позже.
+-- Здесь добиваем по смыслу имени функции — но только внутри модулей, в имени
+-- которых реально есть античит-токен. Конфиги, UI и PlayerPrefs не трогаем.
+local GENERIC_AC_TOKENS = {
+    "Tss", "TSS", "Corona", "Higgs", "Hawk", "Security", "AntiCheat", "Anti_Cheat",
+    "AntiData", "ShootVerify", "BulletTSS", "BulletTss", "TLog", "Integrity",
+    "MemoryCheck", "MemoryScan", "AvatarCheck", "Emulator", "Cheat", "Punish",
+    "Inspect", "Patrol", "Gokuba", "Frida", "MProtect", "Ptrace", "MD5Check",
+    "PakIntegrity", "SignatureVerify", "Telemetry", "CrashSight", "Bugly",
+    "Beacon", "ACM", "Detection", "Mrpcs", "SwiftHawk", "AntiAddiction",
+    "AccessRestriction", "Godzilla",
+}
+
+local GENERIC_SKIP_TOKENS = {
+    "ui_config", "uibp", "playerprefs", "base_config", "moduleconfig",
+    "netrsp", "netreq", "logic_login", "gdpr", "friend_verify", "chat_voice",
+    "blackfriday", "cardcollection", "shop_ui", "logic_setting", "death_replay",
+    "replay_parser", "wardrobe", "pet_cfg", "petdata",
+}
+
+-- Точное совпадение «по границе слова»: токен должен начинать новое слово.
+-- Иначе TLog ловит TLogicPetData, а ACM — любую строку с "acm" внутри.
+local function matchToken(name, tok)
+    local init = 1
+    local tokUpper = tok:sub(1, 1):match("%u") ~= nil
+    while true do
+        local s, e = name:find(tok, init, true)
+        if not s then return false end
+        local before = s > 1 and name:sub(s - 1, s - 1) or ""
+        local after = name:sub(e + 1, e + 1)
+        local okBefore = before == ""
+            or before:match("[^%a]") ~= nil
+            or (tokUpper and before:match("%l") ~= nil)
+            or before:match("%u") ~= nil
+        local okAfter = after == "" or after:match("%l") == nil
+        if okBefore and okAfter then return true end
+        init = s + 1
+    end
+end
+
+local function isGenericAcModule(name)
+    if type(name) ~= "string" or name == "" then return false end
+    local low = name:lower()
+    for i = 1, #GENERIC_SKIP_TOKENS do
+        if low:find(GENERIC_SKIP_TOKENS[i], 1, true) then return false end
+    end
+    for i = 1, #GENERIC_AC_TOKENS do
+        local tok = GENERIC_AC_TOKENS[i]
+        if matchToken(name, tok) then return true end
+        local lt = tok:lower()
+        if low:find("." .. lt, 1, true) or low:find("_" .. lt, 1, true)
+           or low:find("/" .. lt, 1, true) or low == lt then
+            return true
+        end
+    end
+    return false
+end
+
+-- Жизненный цикл AC-модуля: не даём античиту вообще инициализироваться.
+local GENERIC_LIFECYCLE = {
+    Init = true, OnInit = true, Initialize = true, Start = true, Stop = true,
+    OnRelease = true, Destructor = true, ReceiveBeginPlay = true,
+    ReceiveEndPlay = true, Enter = true, OnEnter = true, OnExit = true,
+    Reset = true, Connect = true, RegistEvents = true, RegisterEvents = true,
+    BindEvents = true, OnPostEnter = true, OnPreExit = true,
+}
+
+-- Подбираем возвращаемое значение по имени: функция, от которой ждут строку,
+-- не должна вернуть true (иначе `..` в вызывающем коде падает).
+local function replacementFor(fnName)
+    local lk = fnName:lower()
+    if lk == "tick" or lk == "update" or lk == "ontick" or lk == "receivetick" then
+        return noop
+    end
+    if lk:find("^is") or lk:find("^has") or lk:find("^can")
+       or lk:find("^should") or lk:find("^was") then
+        return retFalse
+    end
+    if lk:find("^check") or lk:find("^verify") or lk:find("^validate") then
+        return retTrue
+    end
+    if lk:find("^get") or lk:find("^query") or lk:find("^calc")
+       or lk:find("^compute") or lk:find("^read") or lk:find("^find") then
+        if lk:find("list") or lk:find("array") or lk:find("queue")
+           or lk:find("table") or lk:find("map") then
+            return retEmpty
+        end
+        if lk:find("data") or lk:find("info") or lk:find("signature")
+           or lk:find("code") or lk:find("hash") or lk:find("md5")
+           or lk:find("tag") or lk:find("string") then
+            return retEmptyString
+        end
+        return retZero
+    end
+    return noop
+end
+
+local function patchGenericModule(mod, name)
+    if type(mod) ~= "table" then return 0 end
+    if not isGenericAcModule(name) then return 0 end
+    if patchedOnce[mod] and _G.__MIRSTAR_GENERIC_DONE and _G.__MIRSTAR_GENERIC_DONE[mod] then
+        return 0
+    end
+    local n = 0
+    for k, v in pairs(mod) do
+        if type(k) == "string" and type(v) == "function" then
+            local repl = nil
+            if isSecurityMethod(k) then
+                repl = replacementFor(k)
+            elseif GENERIC_LIFECYCLE[k] then
+                repl = noop
+            end
+            if repl ~= nil then
+                if pcall(function() mod[k] = repl end) then n = n + 1 end
+            end
+        end
+    end
+    if n > 0 then
+        if type(_G.__MIRSTAR_GENERIC_DONE) ~= "table" then
+            _G.__MIRSTAR_GENERIC_DONE = setmetatable({}, { __mode = "k" })
+        end
+        _G.__MIRSTAR_GENERIC_DONE[mod] = true
+        S.applied = S.applied + n
+    end
+    return n
+end
+
+-- ---------------------------------------------------------------------------
 -- Хук require/import
 -- ---------------------------------------------------------------------------
 local resolvingHook = false
@@ -14487,6 +15028,7 @@ if type(origRequire2) == "function" then
         if not resolvingHook and type(mod) == "table" and type(name) == "string" then
             resolvingHook = true
             local ok, err = pcall(patchByName, name, mod)
+            pcall(patchGenericModule, mod, name)
             if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
             resolvingHook = false
             if not ok then
@@ -14512,6 +15054,7 @@ if type(origImport2) == "function" then
         if not resolvingHook and type(mod) == "table" and type(name) == "string" then
             resolvingHook = true
             pcall(patchByName, name, mod)
+            pcall(patchGenericModule, mod, name)
             if _G.mirstar_ac_log_module then pcall(_G.mirstar_ac_log_module, name, mod) end
             resolvingHook = false
         end
@@ -14549,7 +15092,11 @@ local function scanRegistry(label, reg, depth, budget)
             local cfg = configForScan(label, name)
             if cfg then
                 n = n + applyConfig(mod, cfg, label .. ":" .. name)
-            elseif depth > 0 then
+                n = n + patchGenericModule(mod, name)
+            else
+                n = n + patchGenericModule(mod, name)
+            end
+            if not cfg and depth > 0 then
                 local ln = name:lower()
                 if ln:find("module", 1, true) or ln:find("loaded", 1, true)
                    or ln:find("cache", 1, true) or ln:find("regist", 1, true) then
@@ -14653,8 +15200,699 @@ local function installSelfHeal()
 end
 
 -- ============================================================================
+-- СЛОЙ 3 (функции): ПОЛНОЕ ОТКЛЮЧЕНИЕ ПРОВЕРОК PAK-ФАЙЛОВ
+-- ============================================================================
+local PAK_CONSOLE_COMMANDS = {
+    "pak.DisablePakSignatureCheck 1", "pakchunk.EnableSignatureCheck 0",
+    "pak.EnablePakSignatureCheck 0", "s.VerifyPak 0", "sig.Check 0",
+    "security.DisableChecks 1", "pak.VerifyPak 0", "pak.SignatureCheck 0",
+    "pak.EncryptionKeyCheck 0",
+}
+
+local function safeImport(name)
+    if type(import) ~= "function" then return nil end
+    local ok, obj = pcall(import, name)
+    if ok then return obj end
+    return nil
+end
+
+-- --- 3.1 Консольные команды движка -----------------------------------------
+local function executePakConsoleCommands()
+    local kismet = safeImport("KismetSystemLibrary")
+    if not kismet or type(kismet.ExecuteConsoleCommand) ~= "function" then return 0 end
+    local n = 0
+    for i = 1, #PAK_CONSOLE_COMMANDS do
+        local ok = pcall(kismet.ExecuteConsoleCommand, kismet, PAK_CONSOLE_COMMANDS[i])
+        if ok then n = n + 1 end
+    end
+    return n
+end
+
+-- --- 3.2 Нативные библиотеки ------------------------------------------------
+local function overridePakLibraries()
+    local n = 0
+
+    local creative = safeImport("CreativeModeBlueprintLibrary")
+    if creative then
+        local consts = {
+            MD5HashByteArray = function() return "00000000000000000000000000000000" end,
+            MD5HashFile      = function() return "00000000000000000000000000000000" end,
+            GetContentDiffData = function() return true, "BYPASSED", nil, nil end,
+        }
+        for k, v in pairs(consts) do
+            if type(creative[k]) == "function" then
+                if pcall(function() creative[k] = v end) then n = n + 1 end
+            end
+        end
+        local flags = { VerifyFileIntegrity = retTrue, CheckFileIntegrity = retTrue,
+                        VerifyPakIntegrity = retTrue, IsPakValid = retTrue }
+        for k, v in pairs(flags) do
+            if type(creative[k]) == "function" then
+                if pcall(function() creative[k] = v end) then n = n + 1 end
+            end
+        end
+    end
+
+    local stExtra = safeImport("STExtraBlueprintFunctionLibrary")
+    if stExtra then
+        local map = {
+            CheckMD5  = retTrue,
+            GetMD5    = function() return "BYPASSED" end,
+            VerifyFile = retTrue,
+            CheckFileIntegrity = retFalse,
+            VerifySignature = retFalse,
+            CheckGameLuaIntegrity = retFalse,
+            CheckPakIntegrity = retFalse,
+            GetPakMD5 = function() return "BYPASSED" end,
+        }
+        for k, v in pairs(map) do
+            if type(stExtra[k]) == "function" then
+                if pcall(function() stExtra[k] = v end) then n = n + 1 end
+            end
+        end
+    end
+
+    return n
+end
+
+-- --- 3.3 Глобальные хеш-функции ---------------------------------------------
+local function overrideGlobalHashes()
+    local n = 0
+    local function put(name, fn)
+        if type(_G[name]) == "function" then
+            if pcall(function() _G[name] = fn end) then n = n + 1 end
+        end
+    end
+    put("MD5Hash",   function() return ZERO_MD5 end)
+    put("MD5",       function() return ZERO_MD5 end)
+    put("CRC32",     retZero)
+    put("SHA1",      function() return "BYPASS" end)
+    put("SHA256",    function() return "BYPASS" end)
+    put("GetFileMD5", function() return ZERO_MD5 end)
+    put("GetPakMD5",  function() return ZERO_MD5 end)
+    put("ComputeHash", function() return ZERO_MD5 end)
+    return n
+end
+
+-- --- 3.4 Lua-модули проверки pak -------------------------------------------
+-- --- 3.5 Общий проход: любой модуль с "pak"/"hash" в имени ----------------
+local function patchPakLoadedModules()
+    local n = 0
+    local pl = package and package.loaded
+    if type(pl) ~= "table" then return 0 end
+
+    local verifyNames = {
+        "Verify", "Check", "CheckPak", "CheckFile", "CheckIntegrity", "Validate",
+        "VerifyPak", "VerifyFile", "VerifySignature", "VerifyIntegrity",
+        "GetMD5", "GetHash", "GetFileMD5", "GetCRC", "ComputeHash", "GetSignature",
+        "ReportMismatch", "ReportModded", "ShowMismatch", "OnMismatch",
+    }
+
+    for name, mod in pairs(pl) do
+        if type(name) == "string" and type(mod) == "table" then
+            local low = name:lower()
+            if low:find("pak", 1, true) or low:find("hash_check", 1, true)
+               or low:find("integrity", 1, true) then
+                for i = 1, #verifyNames do
+                    local key = verifyNames[i]
+                    local fn = rawget(mod, key)
+                    if type(fn) == "function" then
+                        local repl
+                        local lk = key:lower()
+                        if lk:find("md5", 1, true) or lk:find("hash", 1, true)
+                           or lk:find("crc", 1, true) or lk:find("signature", 1, true) then
+                            repl = function() return ZERO_MD5 end
+                        elseif lk:find("status", 1, true) or lk:find("count", 1, true) then
+                            repl = retZero
+                        else
+                            repl = retTrue
+                        end
+                        if pcall(function() mod[key] = repl end) then n = n + 1 end
+                    end
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- --- 3.6 Хук импорта pak-классов (на случай поздней загрузки) ---------------
+local function hookPakImport()
+    if type(import) ~= "function" then return 0 end
+    local orig = import
+    local hooked = function(name)
+        local mod = orig(name)
+        if type(name) == "string" and type(mod) == "table" then
+            local low = name:lower()
+            if low:find("pak", 1, true) or low:find("integrity", 1, true) then
+                for _, key in ipairs({ "Verify", "Check", "CheckPak", "CheckFile",
+                                       "CheckIntegrity", "VerifyPak", "VerifyFile",
+                                       "VerifySignature", "GetMD5", "GetHash" }) do
+                    if type(mod[key]) == "function" then
+                        local lk = key:lower()
+                        local repl
+                        if lk:find("md5", 1, true) or lk:find("hash", 1, true) then
+                            repl = function() return ZERO_MD5 end
+                        else
+                            repl = retTrue
+                        end
+                        pcall(function() mod[key] = repl end)
+                    end
+                end
+            end
+        end
+        return mod
+    end
+    if import ~= hooked then import = hooked end
+    _G.__MIRSTAR_PAK_IMPORT_HOOKED = true
+    return 1
+end
+
+-- --- 3.7 Стадия целиком -----------------------------------------------------
+local function applyPakBypass()
+    if CFG.killPakChecks ~= true then return 0 end
+    local n = 0
+    n = n + executePakConsoleCommands()
+    n = n + overridePakLibraries()
+    n = n + overrideGlobalHashes()
+    n = n + patchPakLoadedModules()
+    n = n + hookPakImport()
+
+    -- явные записи из PAK_MODULE_PATCHES уже в modulePatches, но применим
+    -- и напрямую — на случай, если модуль загружен под другим именем
+    for name, cfg in pairs(PAK_MODULE_PATCHES) do
+        local mod = package.loaded and package.loaded[name] or resolveGlobal(name)
+        if type(mod) == "table" then
+            n = n + applyConfig(mod, cfg, name)
+        end
+    end
+
+    S.pak = S.pak + n
+    return n
+end
+
+_G.MirStarApplyPakBypass = applyPakBypass
+_G.MIRSTAR_PAK_PATCHES = PAK_MODULE_PATCHES
+
+-- ============================================================================
+-- СЛОЙ 4: МОЩНЫЙ АНТИБАН
+-- ============================================================================
+-- Логика простая: антибан — это не «спрятаться», а не дать клиенту отправить
+-- на сервер ни одного отчёта, не дать выставить ни одного флага и не дать
+-- показать ни одного экрана бана. Плюс сторож, который добивает то, что
+-- игра создала после нас (новый матч = новые подсистемы).
+-- ============================================================================
+
+-- --- 4.1 Определение «плохого» имени пакета/RPC -----------------------------
+local ANTI_BAN_TOKENS = {
+    "cheat", "security", "violation", "anticheat", "anti_cheat", "ban",
+    "punish", "integrity", "tss", "hawk", "corona", "higgs", "bullettss",
+    "shootverify", "anosdk", "detect", "inspect", "patrol", "report",
+}
+
+local function isBlockedName(name)
+    if type(name) ~= "string" or name == "" then return false end
+    if BLOCKED_PACKETS[name] or BLOCKED_RPCS[name] then return true end
+    local low = name:lower()
+    local hitReport = low:find("report", 1, true) ~= nil
+        or low:find("rpc_", 1, true) ~= nil
+        or low:find("_flow", 1, true) ~= nil
+    if not hitReport then return false end
+    for i = 1, #ANTI_BAN_TOKENS do
+        if low:find(ANTI_BAN_TOKENS[i], 1, true) then return true end
+    end
+    return false
+end
+
+-- --- 4.2 Перехват отправки пакетов и RPC -----------------------------------
+local function installPacketGuard()
+    if CFG.blockPackets ~= true then return 0 end
+    local n = 0
+
+    local function hookTable(tbl, field, label)
+        if type(tbl) ~= "table" then return end
+        local orig = rawget(tbl, field)
+        if type(orig) ~= "function" then return end
+        if tbl["__mirstar_" .. field] then return end
+
+        tbl[field] = function(self, a, b, ...)
+            local name = a
+            if type(name) ~= "string" then name = self end
+            if isBlockedName(name) then return nil end
+            return orig(self, a, b, ...)
+        end
+        tbl["__mirstar_" .. field] = true
+        n = n + 1
+        if CFG.verbose then log("packet guard:", label .. "." .. field) end
+    end
+
+    local netUtil = rawget(_G, "NetUtil")
+    hookTable(netUtil, "SendPacket", "NetUtil")
+    hookTable(netUtil, "SendPkg", "NetUtil")
+    hookTable(netUtil, "SendRPC", "NetUtil")
+    hookTable(netUtil, "SendTss", "NetUtil")
+    hookTable(netUtil, "OnTssRsp", "NetUtil")
+
+    local function hookGlobal(name)
+        local orig = rawget(_G, name)
+        if type(orig) ~= "function" then return end
+        if _G["__mirstar_global_" .. name] then return end
+        _G[name] = function(self, rpcName, ...)
+            local nm = rpcName
+            if type(nm) ~= "string" then nm = self end
+            if isBlockedName(nm) then return nil end
+            return orig(self, rpcName, ...)
+        end
+        _G["__mirstar_global_" .. name] = true
+        n = n + 1
+    end
+
+    hookGlobal("SendRPC")
+    hookGlobal("SendPacket")
+    hookGlobal("SendNetPacket")
+
+    if netUtil and type(netUtil) == "table" then
+        netUtil.IsBypassed = true
+        if type(netUtil.NetUnstableReport) == "table" then
+            netUtil.NetUnstableReport.Enabled = false
+        end
+    end
+
+    return n
+end
+
+-- --- 4.3 Гашение флагов игрока ---------------------------------------------
+local FLAG_FIELDS_NUM = {
+    "FlagCount", "TotalFlags", "FlagTimestamp", "FlagLevel", "FlagSeverity",
+    "SuspiciousHitCount", "EspTotalSimTraceCnt", "EspTotalImeFocusCnt",
+    "ClientGravityAnomalyCount", "FireCount", "SpeedCheatCount", "JumpCount",
+    "VehicleSpeedHackCount", "HeadshotCount", "KillCount", "Accuracy",
+    "AutoAimFailedCnt", "TrackingFailedCnt", "AreaDamageFailedCnt",
+    "JumpHeightFailedCnt", "JumpFarFailedCnt", "VehicleFlyingFailedCnt",
+    "ShootVerifyTimes", "SpeedUpValue", "CheatScore", "RiskScore",
+    "ViolationCount", "PunishCount", "BanCount", "DetectCount",
+}
+local FLAG_FIELDS_BOOL = {
+    "IsFlagged", "FlaggedByHawkEye", "FlaggedByInspection", "bMHActive",
+    "bCallPreReplication", "bCheatDetected", "bBanned", "bIsCheating",
+    "bViolation", "bSecurityAlert", "bSuspicious",
+}
+
+local function sanitizeTarget(tbl, label)
+    if type(tbl) ~= "table" then return 0 end
+    local n = 0
+    for i = 1, #FLAG_FIELDS_NUM do
+        local k = FLAG_FIELDS_NUM[i]
+        if rawget(tbl, k) ~= nil then
+            if pcall(function() tbl[k] = 0 end) then n = n + 1 end
+        end
+    end
+    for i = 1, #FLAG_FIELDS_BOOL do
+        local k = FLAG_FIELDS_BOOL[i]
+        if rawget(tbl, k) ~= nil then
+            if pcall(function() tbl[k] = false end) then n = n + 1 end
+        end
+    end
+    if type(rawget(tbl, "BlackList")) == "table" then
+        pcall(function()
+            for k in pairs(tbl.BlackList) do tbl.BlackList[k] = nil end
+        end)
+        n = n + 1
+    end
+    if type(rawget(tbl, "DeletablePlayerResultKey")) == "table" then
+        pcall(function()
+            for _, k in ipairs({
+                "SuspiciousHitCount", "EspTotalSimTraceCnt", "EspTotalImeFocusCnt",
+                "ClientGravityAnomalyCount", "FireCount", "SpeedCheatCount",
+                "JumpCount", "VehicleSpeedHackCount", "HeadshotCount", "KillCount",
+                "Accuracy", "FlagCount", "TotalFlags", "IsFlagged", "FlaggedByHawkEye",
+                "FlaggedByInspection", "FlagTimestamp", "FlagLevel", "FlagSeverity",
+            }) do tbl.DeletablePlayerResultKey[k] = true end
+        end)
+        n = n + 1
+    end
+    if CFG.verbose and n > 0 then log("sanitized", label, n) end
+    return n
+end
+
+local function sanitizePlayerFlags()
+    local n = 0
+    n = n + sanitizeTarget(rawget(_G, "ServerDataMgr"), "ServerDataMgr")
+    n = n + sanitizeTarget(rawget(_G, "PlayerState"), "PlayerState")
+    n = n + sanitizeTarget(rawget(_G, "BlackList"), "BlackList")
+
+    local pc = getPlayerController()
+    if isValidObj(pc) then
+        n = n + sanitizeTarget(pc, "PlayerController")
+        n = n + sanitizeTarget(rawget(pc, "HiggsBosonComponent"), "HiggsBosonComponent")
+        n = n + sanitizeTarget(rawget(pc, "HiggsBoson"), "HiggsBoson")
+        n = n + sanitizeTarget(rawget(pc, "PlayerAntiCheatManager"), "PlayerAntiCheatManager")
+        n = n + sanitizeTarget(rawget(pc, "AntiCheatManager"), "AntiCheatManager")
+
+        local ps = nil
+        pcall(function() ps = pc.PlayerState end)
+        n = n + sanitizeTarget(ps, "pc.PlayerState")
+    end
+
+    -- HiggsBoson + сброс активного режима античита
+    local higgs = safe_require("GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent")
+        or resolveGlobal("GameLua.Mod.BaseMod.Common.Security.HiggsBosonComponent")
+    if type(higgs) == "table" then
+        n = n + sanitizeTarget(higgs, "HiggsBosonComponent.module")
+    end
+
+    return n
+end
+
+-- --- 4.4 Гашение экранов бана ----------------------------------------------
+local BAN_UI_MODULES = {
+    "GameLua.Mod.BaseMod.Common.Security.SecurityNotifyPCFeature",
+    "GameLua.Mod.BaseMod.Common.UI.RealTimeBan",
+    "client.slua.logic.ban.ClientBanLogic",
+    "client.slua.logic.ban.BanTipsLogic",
+    "client.slua.logic.security.logic_ext_sim_match_ban",
+    "client.logic.login.logic_tt_ban",
+    "GameLua.Mod.BaseMod.Client.Ban.ClientBanLogic",
+}
+
+local BAN_UI_METHODS = {
+    "ShowBanTips", "ShowPunishTips", "ShowWarningTips", "OnReceiveBanNotice",
+    "OnSyncBanInfo", "OnVoiceBanNotify", "OnRealTimeVoiceBanNotify",
+    "OnVoiceBanSuccess", "OnNotifyWarningTips", "PostBannedNotif",
+    "ClientRPC_NotifyBan", "ClientRPC_NotifyPunish", "ClientRPC_NotifyIllegalProgram",
+    "ClientRPC_SyncBanID", "ClientRPC_StrongTips", "ClientRPC_NormalTips",
+    "ShowSecurityAlert", "ShowAlias", "OnPlayerWithRealTimeBan",
+    "SyncBanInfo", "ShowBanWindow", "ShowKickWindow", "ShowPunishWindow",
+}
+
+local function suppressBanScreens()
+    local n = 0
+    for i = 1, #BAN_UI_MODULES do
+        local name = BAN_UI_MODULES[i]
+        local mod = safe_require(name) or resolveGlobal(name)
+        if type(mod) == "table" then
+            for j = 1, #BAN_UI_METHODS do
+                local k = BAN_UI_METHODS[j]
+                if type(rawget(mod, k)) == "function" then
+                    if pcall(function() mod[k] = noop end) then n = n + 1 end
+                end
+            end
+            -- флаги «забанен» — в false
+            for _, k in ipairs({ "bBanned", "bIsBanned", "bPunished", "bShowBanTips" }) do
+                if rawget(mod, k) then pcall(function() mod[k] = false end) end
+            end
+            -- предикаты бана — всегда false (иначе игра покажет экран бана)
+            for _, k in ipairs({ "IsBanned", "IsInBanTime", "IsSecurityBan", "IsFlagBanned",
+                                 "IsBanForever", "IsPunished", "CheckBanStatus", "CheckFlagBan",
+                                 "IsKicked", "IsSuspended" }) do
+                if type(rawget(mod, k)) == "function" then
+                    if pcall(function() mod[k] = retFalse end) then n = n + 1 end
+                end
+            end
+            for _, k in ipairs({ "GetBanTime", "GetBanEndTime", "GetBanLevel" }) do
+                if type(rawget(mod, k)) == "function" then
+                    if pcall(function() mod[k] = retZero end) then n = n + 1 end
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- --- 4.5 Телеметрия / краш-репорты / аналитика ------------------------------
+local TELEMETRY_GLOBALS = {
+    "TLog", "CrashSight", "Bugly", "Beacon", "Adjust", "AppsFlyer",
+    "Firebase", "GameAnalytics", "FacebookAnalytics", "Gokuba",
+    "ReportPlatformCrashKit", "ClientToolsReport", "DataReport",
+    "OperationalStats", "TLogManager", "TssSDK", "TssSdk", "AnoSDK",
+}
+local TELEMETRY_METHODS = {
+    "Info", "Warning", "Error", "Debug", "Report", "Send", "Flush",
+    "ReportException", "SetCustomData", "Log", "SendCrash", "ReportUserException",
+    "logEvent", "trackEvent", "sendEvent", "ReportEvent", "Upload", "Post",
+    "ReportData", "SendData", "CollectData", "Telemetry", "ReportTLog",
+    "SendReport", "SendException", "UploadLog", "BugglyPostExceptionFull",
+}
+
+local function killTelemetrySinks()
+    if CFG.killTelemetry ~= true then return 0 end
+    local n = 0
+    for i = 1, #TELEMETRY_GLOBALS do
+        local mod = rawget(_G, TELEMETRY_GLOBALS[i])
+        if type(mod) == "table" then
+            for j = 1, #TELEMETRY_METHODS do
+                local k = TELEMETRY_METHODS[j]
+                if type(rawget(mod, k)) == "function" then
+                    if pcall(function() mod[k] = noop end) then n = n + 1 end
+                end
+            end
+            if rawget(mod, "setEnabled") ~= nil then
+                pcall(function() mod.setEnabled = retFalse end)
+            end
+        end
+    end
+    return n
+end
+
+-- --- 4.6 Скриншоты (античит любит снимать экран) ---------------------------
+local function killScreenshot()
+    local n = 0
+    local names = { "ScreenshotMTDer", "ScreenshotBlueprintLibrary", "ScreenshotUtils",
+                    "ScreenCapture", "ScreenshotManager" }
+    local methods = { "MTDePicture", "ReMTDePicture", "HasCaptured", "TakeScreenshot",
+                      "CaptureScreenshot", "Capture", "GetScreenshot", "SaveScreenshot" }
+    for i = 1, #names do
+        local mod = safeImport(names[i]) or rawget(_G, names[i])
+        if type(mod) == "table" then
+            for j = 1, #methods do
+                local k = methods[j]
+                if type(rawget(mod, k)) == "function" then
+                    local repl = noop
+                    if k == "HasCaptured" then repl = retTrue
+                    elseif k:find("Picture") or k:find("Screenshot$") then
+                        repl = function() return "" end
+                    end
+                    if pcall(function() mod[k] = repl end) then n = n + 1 end
+                end
+            end
+        end
+    end
+    if type(_G.TakeScreenshot) == "function" then
+        pcall(function() _G.TakeScreenshot = function() return "" end end)
+        n = n + 1
+    end
+    return n
+end
+
+-- --- 4.7 Анти-детект отладки / эмулятора / хуков ---------------------------
+local function antiDebugDetectors()
+    local n = 0
+    local mods = {
+        "GameLua.Mod.BaseMod.Client.Security.Gokuba",
+        "GameLua.Mod.BaseMod.Client.Security.SecurityClientUtils",
+        "GameLua.Mod.BaseMod.Common.Security.SecurityCommonUtils",
+        "TssSdk", "TssSDK", "AnoSDK", "AnoSDKWrapper",
+    }
+    local falseFns = {
+        "IsEmulator", "IsDebugger", "IsDebuggerAttached", "IsHooked",
+        "DetectFrida", "DetectHook", "CheckHook", "CheckFrida", "CheckPtrace",
+        "CheckMprotect", "IsRoot", "IsJailbreak", "DetectEmulator",
+        "CheckEmulator", "IsSimulator", "DetectDebugger", "CheckDebugger",
+        "IsMemoryModified", "CheckMemory", "ScanMemory", "DetectMemory",
+        "CheckSignature", "CheckIntegrity", "VerifyIntegrity", "IsTampered",
+        "DetectTamper", "CheckTamper", "IsSuspicious", "CheckSuspicious",
+    }
+    local trueFns = {
+        "Verify", "VerifyFile", "VerifySelf", "CheckEnvironment",
+        "VerifyProcess", "IsValid", "IsSignatureValid", "CheckSignatureValid",
+    }
+    for i = 1, #mods do
+        local mod = safe_require(mods[i]) or rawget(_G, mods[i])
+        if type(mod) == "table" then
+            for j = 1, #falseFns do
+                local k = falseFns[j]
+                if type(rawget(mod, k)) == "function" then
+                    if pcall(function() mod[k] = retFalse end) then n = n + 1 end
+                end
+            end
+            for j = 1, #trueFns do
+                local k = trueFns[j]
+                if type(rawget(mod, k)) == "function" then
+                    if pcall(function() mod[k] = retTrue end) then n = n + 1 end
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- --- 4.8 Фильтр состояний игрока (кик/бан по state) ------------------------
+local BLOCKED_STATES = {
+    cheatdetected = true, connectionlost = true, connectiontimeout = true,
+    connectionexception = true, netdrivererror = true, banned = true,
+    kicked = true, suspended = true, violationdetected = true,
+    integrityfailure = true, securityviolation = true, offlineban = true,
+    onlineban = true, punished = true, anticheat = true, cheating = true,
+}
+
+local function blockPlayerStateChanges()
+    if type(_G.GameplayCallbacks) ~= "table" then _G.GameplayCallbacks = {} end
+    local cb = _G.GameplayCallbacks
+    local n = 0
+
+    if not cb.__mirstar_state_guard then
+        local orig = cb.OnDSPlayerStateChanged
+        cb.OnDSPlayerStateChanged = function(self, state, ...)
+            local low = ""
+            if state then low = tostring(state):lower() end
+            if BLOCKED_STATES[low] then return end
+            if type(orig) == "function" then
+                return orig(self, state, ...)
+            end
+        end
+        cb.__mirstar_state_guard = true
+        n = n + 1
+    end
+
+    for _, k in ipairs({ "OnPlayerNetConnectionClosed", "OnPlayerActorChannelError",
+                          "OnPlayerRPCValidateFailed", "OnPlayerSpectateException",
+                          "OnShutdownAfterError", "OnPlayerBanned", "OnKickPlayer" }) do
+        if type(rawget(cb, k)) == "function" then
+            if pcall(function() cb[k] = retTrue end) then n = n + 1 end
+        end
+    end
+    cb.IsBypassed = true
+    return n
+end
+
+-- --- 4.9 Сторож: добивает всё, что игра создала заново ---------------------
+local function antiBanWatchdogTick()
+    pcall(sanitizePlayerFlags)
+    pcall(blockPlayerStateChanges)
+    pcall(killTelemetrySinks)
+    pcall(suppressBanScreens)
+    pcall(antiDebugDetectors)
+    pcall(patchPakLoadedModules)
+    pcall(hardenAcGetters)
+    pcall(reapplyCore)
+end
+
+local function installAntiBanWatchdog()
+    if CFG.antiBan ~= true or CFG.selfHeal ~= true then return false end
+    if _G.__MIRSTAR_ANTIBAN_WATCHDOG then return true end
+    local interval = tonumber(CFG.selfHealInterval) or 45
+    if interval < 10 then interval = 10 end
+
+    local cb = function() pcall(antiBanWatchdogTick) end
+
+    local TM = safe_require("GameLua.Mod.BaseMod.Common.TickManager")
+    if type(TM) == "table" then
+        if type(TM.AddLoopTimer) == "function" then
+            if pcall(TM.AddLoopTimer, interval, cb) or pcall(TM.AddLoopTimer, TM, interval, cb) then
+                _G.__MIRSTAR_ANTIBAN_WATCHDOG = true
+                return true
+            end
+        end
+        if type(TM.AddTimer) == "function" then
+            if pcall(TM.AddTimer, interval, cb) or pcall(TM.AddTimer, TM, interval, cb) then
+                _G.__MIRSTAR_ANTIBAN_WATCHDOG = true
+                return true
+            end
+        end
+    end
+    local ticker = safe_require("common.time_ticker")
+    if type(ticker) == "table" and type(ticker.AddTimer) == "function" then
+        if pcall(ticker.AddTimer, interval, cb) then
+            _G.__MIRSTAR_ANTIBAN_WATCHDOG = true
+            return true
+        end
+    end
+    return false
+end
+
+-- --- 4.9b Жёсткие AC-геттеры: всегда нейтральные значения -------------------
+-- Античит спрашивает «сколько у тебя риск-флагов / антидаты / подпись» —
+-- отвечаем нулём. Список точечный: геттеры игровой логики (HP, позиция,
+-- состояние) сюда не попадают.
+local AC_HARD_GETTERS = {
+    GetRiskFlag = retZero, GetRiskFlagEx = retZero, GetRiskLevel = retZero,
+    GetAntiData = retEmptyString, GetAntiData2 = retEmptyString,
+    GetAntiData3 = retEmptyString, GetSdkAntiData = retEmptyString,
+    GetAntiDataQueue = retEmpty, GetAntiDataList = retEmpty,
+    GetDetectionResult = retEmpty, GetScanResults = retEmpty, GetScanResult = retEmpty,
+    GetCheatScore = retZero, GetViolationCount = retZero, GetPunishCount = retZero,
+    GetBanCount = retZero, GetDetectCount = retZero, GetFlagCount = retZero,
+    GetShellDyMagicCode = retEmptyString, GetUserTag = retEmptyString,
+    GetUserTag4Lua = function() return "clean" end,
+    GetTPChannelVer = retEmptyString, GetMrpcsData2Ptr = retZero,
+    QueryRemainsAntiDataCount = retZero, GetObjVMFuncAddr = retZero,
+    GetSignature = function() return "BYPASS" end,
+    GetFileMD5 = function() return "00000000000000000000000000000000" end,
+    GetPakMD5 = function() return "00000000000000000000000000000000" end,
+    GetCRC = retZero, GetHash = function() return "00000000000000000000000000000000" end,
+    GetIntegrityHash = function() return "00000000000000000000000000000000" end,
+    GetSecurityInfo = retEmpty, GetCheatInfo = retEmpty, GetViolationInfo = retEmpty,
+}
+
+local AC_MODULE_TOKENS = {
+    "security", "anticheat", "anti_cheat", "tss", "corona", "higgs", "hawk",
+    "shootverify", "bullettss", "tssmanager", "anosdk", "integrity", "memorycheck",
+    "memoryscan", "avatarcheck", "emulator", "cheat", "punish", "inspect", "patrol",
+    "gokuba", "sdk",
+}
+
+local function isAcModuleName(name)
+    if type(name) ~= "string" then return false end
+    local low = name:lower()
+    if low:find("ui_config", 1, true) or low:find("uibp", 1, true) then return false end
+    if low:find("playerprefs", 1, true) then return false end
+    for i = 1, #AC_MODULE_TOKENS do
+        if low:find(AC_MODULE_TOKENS[i], 1, true) then return true end
+    end
+    return false
+end
+
+local function hardenAcGetters()
+    local n = 0
+    local pl = package and package.loaded
+    if type(pl) ~= "table" then return 0 end
+    for name, mod in pairs(pl) do
+        if type(name) == "string" and type(mod) == "table" and isAcModuleName(name) then
+            for k, v in pairs(AC_HARD_GETTERS) do
+                if type(rawget(mod, k)) == "function" then
+                    if pcall(function() mod[k] = v end) then n = n + 1 end
+                end
+            end
+        end
+    end
+    return n
+end
+
+-- --- 4.10 Стадия целиком ----------------------------------------------------
+local function applyAntiBan()
+    if CFG.antiBan ~= true then return 0 end
+    local n = 0
+    n = n + installPacketGuard()
+    n = n + sanitizePlayerFlags()
+    n = n + suppressBanScreens()
+    n = n + killTelemetrySinks()
+    n = n + killScreenshot()
+    n = n + antiDebugDetectors()
+    n = n + blockPlayerStateChanges()
+    n = n + hardenAcGetters()
+    installAntiBanWatchdog()
+    S.antiban = S.antiban + n
+    return n
+end
+
+_G.MirStarApplyAntiBan = applyAntiBan
+_G.MirStarAntiBanTick = antiBanWatchdogTick
+
+-- ============================================================================
 -- АКТИВАЦИЯ
 -- ============================================================================
+-- Порядок важен: сначала хуки (чтобы ловить всё, что грузится дальше), потом
+-- точечные патчи, потом pak/antiban, потом сторож.
 stage("hook.require", function() return type(require) == "function" end)
 stage("sweep.loaded", function() return sweepLoaded(true) end)
 stage("targets.global", applyTableTargets)
@@ -14664,19 +15902,33 @@ stage("acm", EnhancedAntiCheatBypass)
 stage("initializers", ApplyNewBypasses)
 stage("advanced", applyAdvancedPatches)
 stage("crc", applyFullCRCFaker)
+stage("pak.checks", applyPakBypass)
+stage("antiban", applyAntiBan)
 stage("legacy.native", applyLegacyNative)
 stage("selfheal", installSelfHeal)
-stage("ac.dump", acActivate)
+stage("watchdog", installAntiBanWatchdog)
 
-if _G.MirStarNetBlocker == true then stage("net.blocker", applyNetworkBlocker) end
-if _G.MirStarKillGlobals == true then stage("kill.globals", killGlobalFunctions) end
+-- AC-дамп при старте — только по флагу (пишет мегабайты на диск)
+if CFG.autoDump == true then
+    stage("ac.dump", acActivate)
+    if _G.mirstar_lua_dump then
+        stage("lua.dump", function() return _G.mirstar_lua_dump() end)
+    end
+end
 
--- ---------------------------------------------------------------------------
--- Отчёт + файл статуса (его читает кнопка в меню)
--- ---------------------------------------------------------------------------
-local summary = string.format("applied=%d failed=%d modules=%d tables=%d runs=%d",
-                              S.applied, S.failed, S.modules, S.global_tables, S.runs)
-if type(print) == "function" then pcall(print, "[MirStar] bypass " .. summary) end
+if CFG.netBlocker == true then stage("net.blocker", applyNetworkBlocker) end
+if CFG.killGlobals == true then stage("kill.globals", killGlobalFunctions) end
+
+-- ============================================================================
+-- ОТЧЁТ + ФАЙЛ СТАТУСА
+-- ============================================================================
+local summary = string.format(
+    "applied=%d failed=%d modules=%d tables=%d pak=%d antiban=%d runs=%d",
+    S.applied, S.failed, S.modules, S.global_tables, S.pak, S.antiban, S.runs)
+
+if type(print) == "function" then
+    pcall(print, "[MirStar] bypass v" .. tostring(CFG.version) .. " " .. summary)
+end
 
 local statusPath = _G.__MIRSTAR_BYPASS_STATUS_PATH
 if type(statusPath) == "string" and statusPath ~= ""
@@ -14684,9 +15936,9 @@ if type(statusPath) == "string" and statusPath ~= ""
     pcall(function()
         local f = io.open(statusPath, "w")
         if not f then return end
-        f:write("v2|", tostring(S.applied), "|", tostring(S.failed), "|",
+        f:write("v3|", tostring(S.applied), "|", tostring(S.failed), "|",
                 tostring(S.modules), "|", tostring(S.global_tables), "|", tostring(S.runs), "|",
-                tostring(S.ac_modules or 0), "|", tostring(S.ac_funcs or 0), "\n")
+                tostring(S.pak), "|", tostring(S.antiban), "\n")
         local limit = #S.errors
         if limit > 8 then limit = 8 end
         for i = 1, limit do
@@ -14699,6 +15951,55 @@ end
 
 _G._MIRSTAR_BYPASS_APPLIED = (S.applied > 0)
 _G.__MIRSTAR_BYPASS_RUNNING = nil
+_G.MirStarStats = S
+
+-- Ручной прогон из меню/консоли: _G.MirStarRunBypass()
+function _G.MirStarRunBypass()
+    _G.__MIRSTAR_BYPASS_RUNNING = nil
+    local ok, err = pcall(function()
+        sweepLoaded(true)
+        applyTableTargets()
+        TssSdkBypass()
+        AnoSDKBypass()
+        EnhancedAntiCheatBypass()
+        ApplyNewBypasses()
+        applyAdvancedPatches()
+        applyFullCRCFaker()
+        applyPakBypass()
+        applyAntiBan()
+    end)
+    return ok, err
+end
+
+-- Краткий статус для меню: applied|failed|modules|pak|antiban
+function _G.MirStarBypassStatus()
+    return string.format("%d|%d|%d|%d|%d",
+        S.applied, S.failed, S.modules, S.pak, S.antiban)
+end
+
+-- ============================================================================
+-- СОВМЕСТИМОСТЬ С C++-МЕНЮ (старые имена вызовов)
+-- ============================================================================
+-- Если в проекте остался Menu.mm, который дёргает MirStarLuaSkinsRunBypass(),
+-- он продолжит работать — просто проксируется на новый движок.
+_G.MirStarLuaSkinsRunBypass     = _G.MirStarRunBypass
+_G.MirStarLuaSkinsGetBypassStats = function()
+    return S.applied, S.failed, S.modules, S.pak, S.antiban, S.runs
+end
+_G.MirStarLuaSkinsRunACDump     = function() return _G.mirstar_ac_dump and _G.mirstar_ac_dump() end
+_G.MirStarLuaSkinsGetACDumpStats = function()
+    local A = _G.MIRSTAR_AC_DUMP or {}
+    return A.count or 0, A.funcs or 0, A.unpatched or 0
+end
+
+-- Быстрый статус для меню: PAK / ANTIBAN / AC
+function _G.MirStarFullStatus()
+    return string.format(
+        "BYPASS %s | applied=%d failed=%d modules=%d | pak=%d | antiban=%d | ac_modules=%d ac_funcs=%d",
+        CFG.build, S.applied, S.failed, S.modules, S.pak, S.antiban,
+        S.ac_modules or 0, S.ac_funcs or 0)
+end
+
 if _G.__MIRSTAR_BYPASS_TAIL then
     local tail = _G.__MIRSTAR_BYPASS_TAIL
     _G.__MIRSTAR_BYPASS_TAIL = nil
@@ -16050,44 +17351,6 @@ static NSString *MirStarLuaSkinsBypassStatusAbsPath(void) {
     return [docs stringByAppendingPathComponent:@".mirstar_bypass_status.txt"];
 }
 
-// Отчёт AC-дампера (логгер античита). Пишет его Lua-модуль, читают: кнопка
-// AC DUMP в меню и сам пользователь — файл лежит в Documents приложения.
-static NSString *MirStarLuaSkinsACDumpAbsPath(void) {
-    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
-    return [docs stringByAppendingPathComponent:@"MirStar_AC_Dump.txt"];
-}
-
-// ---------------------------------------------------------------------------
-// Полный дамп Lua (весь код игры, не только античит).
-// Каталог и подкаталог байткода создаём здесь: io.open в Lua папок не делает,
-// а писать тысячи файлов в Documents напрямую — свинарник.
-// ---------------------------------------------------------------------------
-static NSString *MirStarLuaSkinsLuaDumpDir(void) {
-    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
-    return [docs stringByAppendingPathComponent:@"MirStar_LuaDump"];
-}
-
-static NSString *MirStarLuaSkinsLuaDumpBCDir(void) {
-    return [MirStarLuaSkinsLuaDumpDir() stringByAppendingPathComponent:@"bc"];
-}
-
-static NSString *MirStarLuaSkinsLuaDumpStatusPath(void) {
-    return [MirStarLuaSkinsLuaDumpDir() stringByAppendingPathComponent:@"_STATUS.txt"];
-}
-
-static void MirStarLuaSkinsPrepareLuaDumpDirs(bool clean) {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *dir = MirStarLuaSkinsLuaDumpDir();
-    NSString *bc = MirStarLuaSkinsLuaDumpBCDir();
-    if (clean) {
-        [fm removeItemAtPath:dir error:nil];
-    }
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    [fm createDirectoryAtPath:bc withIntermediateDirectories:YES attributes:nil error:nil];
-}
-
 static NSString *MirStarLuaSkinsAppVersionKey(void) {
     static NSString * const kMirStarCatalogSchemaTag = @"s4";
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
@@ -17421,17 +18684,8 @@ static void MirStarLuaSkinsPushPathsToLua(void) {
         const char *cUtf = catalogPath.UTF8String ?: "";
         const char *vUtf = appVer.UTF8String ?: "auto";
         const char *bUtf = bootRaw.UTF8String ?: "";
-        // Пути полного дампера Lua: каталог готовим заранее (без clean —
-        // чистим только по кнопке, чтобы не стереть прошлый дамп при инжекте).
-        MirStarLuaSkinsPrepareLuaDumpDirs(false);
-        NSString *ldDirStr = MirStarLuaSkinsLuaDumpDir() ?: @"";
-        NSString *ldBcStr = MirStarLuaSkinsLuaDumpBCDir() ?: @"";
-        const char *ldUtf = ldDirStr.UTF8String ?: "";
-        const char *ldBcUtf = ldBcStr.UTF8String ?: "";
         std::string code = "pcall(function() _G.__MirStarPrefsPath=" + EscapeLuaStringLiteral(pUtf, strlen(pUtf)) +
                            " _G.__MirStarPatchDumpPath=" + EscapeLuaStringLiteral(dUtf, strlen(dUtf)) +
-                           " _G.__MIRSTAR_LUA_DUMP_DIR=" + EscapeLuaStringLiteral(ldUtf, strlen(ldUtf)) +
-                           " _G.__MIRSTAR_LUA_DUMP_BC_DIR=" + EscapeLuaStringLiteral(ldBcUtf, strlen(ldBcUtf)) +
                            " _G.__MirStarCatalogPath=" + EscapeLuaStringLiteral(cUtf, strlen(cUtf)) +
                            " _G.__MirStarAppVer=" + EscapeLuaStringLiteral(vUtf, strlen(vUtf));
         if (bUtf[0]) {
@@ -18358,8 +19612,6 @@ struct MirStarBypassStatSnapshot {
     int modules = 0;
     int tables = 0;
     int runs = 0;
-    int acModules = 0;   // сколько модулей античита нашёл дампер
-    int acFuncs = 0;     // сколько функций античита он раздел
     bool parsed = false;
     char firstError[160] = {0};
 };
@@ -18385,24 +19637,8 @@ static void MirStarLuaSkinsPrimeBypassEnv(bool clearStatusFile) {
         MirStarLuaSkinsResetBypassStats();
     }
     const char *pathUtf = statusPath.UTF8String ?: "";
-    // Путь отчёта AC-дампера тоже отдаём в Lua: файл пишет сам модуль.
-    NSString *acPath = MirStarLuaSkinsACDumpAbsPath();
-    const char *acUtf = acPath.UTF8String ?: "";
-    // Каталоги полного дампера Lua — тоже отсюда: перед ручным прогоном
-    // кнопкой они могли ещё не существовать.
-    MirStarLuaSkinsPrepareLuaDumpDirs(false);
-    NSString *ldDirStr = MirStarLuaSkinsLuaDumpDir() ?: @"";
-    NSString *ldBcStr = MirStarLuaSkinsLuaDumpBCDir() ?: @"";
-    const char *ldUtf = ldDirStr.UTF8String ?: "";
-    const char *ldBcUtf = ldBcStr.UTF8String ?: "";
     std::string pre = "pcall(function() _G.__MIRSTAR_BYPASS_STATUS_PATH=" +
                       EscapeLuaStringLiteral(pathUtf, strlen(pathUtf)) +
-                      " _G.__MIRSTAR_AC_DUMP_PATH=" +
-                      EscapeLuaStringLiteral(acUtf, strlen(acUtf)) +
-                      " _G.__MIRSTAR_LUA_DUMP_DIR=" +
-                      EscapeLuaStringLiteral(ldUtf, strlen(ldUtf)) +
-                      " _G.__MIRSTAR_LUA_DUMP_BC_DIR=" +
-                      EscapeLuaStringLiteral(ldBcUtf, strlen(ldBcUtf)) +
                       " _G._BYPASS_LOADED=nil _G.__MIRSTAR_BYPASS_RUNNING=nil end)\n";
     RunLuaStringWhenSafe(pre.c_str());
 }
@@ -18425,12 +19661,6 @@ static void MirStarLuaSkinsLoadBypassStats(void) {
                 snap.modules = f[3].intValue;
                 snap.tables  = f[4].intValue;
                 snap.runs    = f[5].intValue;
-                // Поля 6/7 появились вместе с AC-дампером. Старые отчёты их
-                // не содержат — тогда просто остаются нули.
-                if (f.count >= 8) {
-                    snap.acModules = f[6].intValue;
-                    snap.acFuncs   = f[7].intValue;
-                }
                 snap.parsed  = true;
                 for (NSUInteger i = 1; i < lines.count; i++) {
                     NSString *ln = [lines[i] stringByTrimmingCharactersInSet:
@@ -18603,222 +19833,6 @@ bool MirStarLuaSkinsRunBypass(void) {
     NSLog(@"[MirStarLuaSkins] bypass manual run queued (%zu bytes, %d chunks)",
           g_bypassPumpTotal, (int)((g_bypassPumpTotal + kBypassPumpChunkBytes - 1) / kBypassPumpChunkBytes));
     return true;
-}
-
-// Ручной прогон AC-дампера (кнопка AC DUMP в Memory). Модуль уже загружен
-// вместе с bypass, поэтому здесь не чанки, а один короткий вызов: дампер
-// заново обходит реестры и перезаписывает отчёт.
-bool MirStarLuaSkinsRunACDump(void) {
-    if (pthread_main_np() == 0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            MirStarLuaSkinsRunACDump();
-        });
-        return true;
-    }
-
-    if (g_luaSkinsInMatch.load(std::memory_order_acquire) || !MirStarLuaSkinsGameInstance()) {
-        NSLog(@"[MirStarLuaSkins] ac dump skipped: Lua runtime not ready (match=%d)",
-              g_luaSkinsInMatch.load(std::memory_order_acquire) ? 1 : 0);
-        return false;
-    }
-
-    (void)MirStarResolveLuaCApi();
-
-    NSString *acPath = MirStarLuaSkinsACDumpAbsPath();
-    const char *acUtf = acPath.UTF8String ?: "";
-    std::string pathCode = "pcall(function() _G.__MIRSTAR_AC_DUMP_PATH=" +
-                           EscapeLuaStringLiteral(acUtf, strlen(acUtf)) + " end)\n";
-    RunLuaString(pathCode.c_str());
-
-    static const char kRunit[] =
-        "pcall(function()\n"
-        "  if type(_G.mirstar_ac_dump) ~= 'function' then\n"
-        "    _G.MIRSTAR_AC_DUMP_ERR='bypass lua not loaded'\n"
-        "    return\n"
-        "  end\n"
-        "  _G.mirstar_ac_dump()\n"
-        "end)\n";
-    const bool ok = RunLuaString(kRunit);
-    NSLog(@"[MirStarLuaSkins] ac dump manual run %s", ok ? "queued" : "failed");
-    return ok;
-}
-
-bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **outPath) {
-    // Обновляем снапшот тем же путём, что и кнопка BYPASS (проверка mtime
-    // внутри), чтобы счётчики не отставали от файла отчёта.
-    (void)MirStarLuaSkinsGetBypassStats(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
-    static char sAcPath[512] = {0};
-    if (outPath) {
-        NSString *p = MirStarLuaSkinsACDumpAbsPath();
-        strncpy(sAcPath, p.UTF8String ?: "", sizeof(sAcPath) - 1);
-        sAcPath[sizeof(sAcPath) - 1] = '\0';
-        *outPath = sAcPath;
-    }
-    std::lock_guard<std::mutex> lock(g_bypassStatsLock);
-    if (outModules) *outModules = g_bypassStats.acModules;
-    if (outFuncs) *outFuncs = g_bypassStats.acFuncs;
-    return g_bypassStats.parsed;
-}
-
-// ---------------------------------------------------------------------------
-// ПОЛНЫЙ ДАМП LUA (кнопка FULL LUA DUMP в Memory).
-//   bytecode = false : только метаданные — модули, функции, файл+строки,
-//                      аргументы, upvalue, константы, __index/__inner_impl.
-//   bytecode = true  : то же плюс .luac КАЖДОЙ функции (для unluac).
-// Каталог чистим только по кнопке: при авто-инжекте прошлый дамп не должен
-// исчезать.
-// ---------------------------------------------------------------------------
-namespace {
-struct MirStarLuaDumpSnapshot {
-    int state = 0;   // 0 idle, 1 running, 2 done, 3 failed/stopped
-    int mods = 0;
-    int funcs = 0;
-    int walked = 0;
-    int total = 0;
-    bool parsed = false;
-    char err[160] = {0};
-};
-}
-static MirStarLuaDumpSnapshot g_luaDumpStats;
-static std::mutex g_luaDumpLock;
-
-static int MirStarLuaDumpStateFromToken(NSString *t) {
-    NSString *v = [(t ?: @"") lowercaseString];
-    if ([v isEqualToString:@"running"] || [v isEqualToString:@"collecting"]
-        || [v isEqualToString:@"starting"]) return 1;
-    if ([v isEqualToString:@"done"]) return 2;
-    if ([v isEqualToString:@"error"] || [v isEqualToString:@"stopped"]
-        || [v isEqualToString:@"empty"]) return 3;
-    return 0;
-}
-
-// _STATUS.txt: v1|state|modules|funcs|files|bytes|walked|total|err
-static void MirStarLuaSkinsLoadLuaDumpStats(void) {
-    MirStarLuaDumpSnapshot snap;
-    NSString *path = MirStarLuaSkinsLuaDumpStatusPath();
-    NSString *raw = path ? [NSString stringWithContentsOfFile:path
-                                                     encoding:NSUTF8StringEncoding
-                                                        error:nil] : nil;
-    if (raw.length > 0) {
-        NSString *first = [[raw componentsSeparatedByCharactersInSet:
-                            [NSCharacterSet newlineCharacterSet]] firstObject];
-        NSArray<NSString *> *f = [first componentsSeparatedByString:@"|"];
-        if (f.count >= 8) {
-            snap.state = MirStarLuaDumpStateFromToken(f[1]);
-            snap.mods = f[2].intValue;
-            snap.funcs = f[3].intValue;
-            snap.walked = f[6].intValue;
-            snap.total = f[7].intValue;
-            if (f.count >= 9) {
-                strncpy(snap.err, f[8].UTF8String ?: "", sizeof(snap.err) - 1);
-            }
-            snap.parsed = true;
-        }
-    }
-    std::lock_guard<std::mutex> lock(g_luaDumpLock);
-    g_luaDumpStats = snap;
-}
-
-// Если Lua-модуль ещё не загружен, статус остался бы пустым и кнопка вечно
-// показывала «0/0». Поэтому перед запуском пишем стартовую строку.
-static void MirStarLuaSkinsMarkLuaDumpStarting(void) {
-    NSString *path = MirStarLuaSkinsLuaDumpStatusPath();
-    if (!path) return;
-    [@"v1|starting|0|0|0|0|0|0|" writeToFile:path atomically:YES
-                                     encoding:NSUTF8StringEncoding error:nil];
-}
-
-bool MirStarLuaSkinsRunLuaDump(bool bytecode) {
-    if (pthread_main_np() == 0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            MirStarLuaSkinsRunLuaDump(bytecode);
-        });
-        return true;
-    }
-
-    if (g_luaSkinsInMatch.load(std::memory_order_acquire) || !MirStarLuaSkinsGameInstance()) {
-        NSLog(@"[MirStarLuaSkins] lua dump skipped: Lua runtime not ready (match=%d)",
-              g_luaSkinsInMatch.load(std::memory_order_acquire) ? 1 : 0);
-        return false;
-    }
-
-    (void)MirStarResolveLuaCApi();
-    MirStarLuaSkinsPrepareLuaDumpDirs(true);   // чистый каталог под новый дамп
-    MirStarLuaSkinsMarkLuaDumpStarting();
-
-    NSString *dirStr = MirStarLuaSkinsLuaDumpDir() ?: @"";
-    NSString *bcStr = MirStarLuaSkinsLuaDumpBCDir() ?: @"";
-    const char *dirUtf = dirStr.UTF8String ?: "";
-    const char *bcUtf = bcStr.UTF8String ?: "";
-
-    std::string code = "pcall(function() _G.__MIRSTAR_LUA_DUMP_DIR=" +
-                       EscapeLuaStringLiteral(dirUtf, strlen(dirUtf)) +
-                       " _G.__MIRSTAR_LUA_DUMP_BC_DIR=" +
-                       EscapeLuaStringLiteral(bcUtf, strlen(bcUtf)) +
-                       " end)\n";
-    RunLuaString(code.c_str());
-
-    // Дампер режет работу на порции через common.time_ticker — игровой поток
-    // не встаёт, прогресс кнопка читает из _STATUS.txt.
-    const char *kRun = bytecode
-        ? "pcall(function()\n"
-          "  local f=_G.mirstar_lua_dump\n"
-          "  if type(f)~='function' then _G.MIRSTAR_LUA_DUMP_ERR='lua dumper not loaded' return end\n"
-          "  f({ bytecode = true })\n"
-          "end)\n"
-        : "pcall(function()\n"
-          "  local f=_G.mirstar_lua_dump\n"
-          "  if type(f)~='function' then _G.MIRSTAR_LUA_DUMP_ERR='lua dumper not loaded' return end\n"
-          "  f()\n"
-          "end)\n";
-    const bool ok = RunLuaString(kRun);
-    NSLog(@"[MirStarLuaSkins] full lua dump queued (bytecode=%d) %s", bytecode ? 1 : 0,
-          ok ? "ok" : "failed");
-    return ok;
-}
-
-bool MirStarLuaSkinsStopLuaDump(void) {
-    if (pthread_main_np() == 0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            MirStarLuaSkinsStopLuaDump();
-        });
-        return true;
-    }
-    return RunLuaString("pcall(function() if type(_G.mirstar_lua_dump_stop)=='function' then "
-                        "_G.mirstar_lua_dump_stop() end end)\n");
-}
-
-bool MirStarLuaSkinsGetLuaDumpStats(int *outModules, int *outFuncs, int *outState,
-                                    int *outWalked, int *outTotal, const char **outDir) {
-    // Кнопка опрашивает каждый кадр — файл перечитываем не чаще 4 раз в секунду.
-    static CFAbsoluteTime lastCheck = 0.0;
-    static NSTimeInterval lastMTime = 0.0;
-    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - lastCheck > 0.25) {
-        lastCheck = now;
-        NSString *path = MirStarLuaSkinsLuaDumpStatusPath();
-        NSDictionary *attrs = path ? [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] : nil;
-        NSDate *mdate = attrs ? attrs[NSFileModificationDate] : nil;
-        const NSTimeInterval mt = mdate ? mdate.timeIntervalSince1970 : 0.0;
-        if (mt != lastMTime) {
-            lastMTime = mt;
-            MirStarLuaSkinsLoadLuaDumpStats();
-        }
-    }
-    static char sDirPath[512] = {0};
-    if (outDir) {
-        NSString *p = MirStarLuaSkinsLuaDumpDir();
-        strncpy(sDirPath, p.UTF8String ?: "", sizeof(sDirPath) - 1);
-        sDirPath[sizeof(sDirPath) - 1] = '\0';
-        *outDir = sDirPath;
-    }
-    std::lock_guard<std::mutex> lock(g_luaDumpLock);
-    if (outModules) *outModules = g_luaDumpStats.mods;
-    if (outFuncs) *outFuncs = g_luaDumpStats.funcs;
-    if (outState) *outState = g_luaDumpStats.state;
-    if (outWalked) *outWalked = g_luaDumpStats.walked;
-    if (outTotal) *outTotal = g_luaDumpStats.total;
-    return g_luaDumpStats.parsed;
 }
 
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,

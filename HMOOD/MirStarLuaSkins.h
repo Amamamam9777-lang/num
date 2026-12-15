@@ -44,8 +44,6 @@ void MirStarLuaSkinsSetFrameBusy(bool busy);
 void MirStarLuaSkinsSetInMatch(bool inMatch);
 const char *MirStarLuaSkinsStatusText(void);
 
-#define MIRSTAR_BYPASS_API 1
-
 // Ручной запуск anti-cheat bypass (кнопка в Memory).
 // Возвращает true, если чанк был отдан в Lua-машину игры.
 bool MirStarLuaSkinsRunBypass(void);
@@ -55,25 +53,6 @@ int  MirStarLuaSkinsBypassState(void);
 // Возвращает true, если отчёт удалось разобрать.
 bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
                                    int *outTables, int *outRuns, const char **outFirstError);
-
-// AC-дампер (логгер античита): ищет модули/функции античита по токенам
-// (tss, anosdk, corona, shootverify, bullettss, tssmanager, higgs, hawkeye,
-// anticheat, security, integrity, ...) и пишет полный отчёт в файл.
-// Ручной прогон — кнопка AC DUMP в Memory.
-bool MirStarLuaSkinsRunACDump(void);
-// Счётчики последнего прогона дампера: модулей античита найдено, функций
-// разобрано, путь к файлу отчёта. Возвращает true, если отчёт разобран.
-bool MirStarLuaSkinsGetACDumpStats(int *outModules, int *outFuncs, const char **outPath);
-
-// Полный дамп Lua: выгружает ВЕСЬ код игры (все модули и функции, а не только
-// античит) в Documents/MirStar_LuaDump. bytecode=true дополнительно пишет
-// .luac каждой функции (для unluac). Ручной запуск — кнопка FULL LUA DUMP.
-bool MirStarLuaSkinsRunLuaDump(bool bytecode);
-bool MirStarLuaSkinsStopLuaDump(void);
-// state: 0 = не запускали, 1 = идёт, 2 = готово, 3 = ошибка/остановлено.
-// walked/total — прогресс в модулях, outDir — куда сложены файлы.
-bool MirStarLuaSkinsGetLuaDumpStats(int *outModules, int *outFuncs, int *outState,
-                                    int *outWalked, int *outTotal, const char **outDir);
 void MirStarLuaSkinsGetPerfStats(int *outInjected, int *outShadowVt, uint32_t *outCoronaHits,
                                  uint32_t *outLuaFlushCount, uint32_t *outLuaFlushPeakMsX10);
 
