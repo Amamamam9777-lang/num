@@ -77,6 +77,9 @@ void MirStarLuaSkinsGetPerfStats(int *outInjected, int *outShadowVt, uint32_t *o
 #include <atomic>
 #include <string>
 #include <mutex>
+#include <vector>
+#include <utility>
+#include <cstdio>
 #include <dispatch/dispatch.h>
 #include <unistd.h>
 #include <mach-o/dyld.h>
@@ -15481,7 +15484,7 @@ local function installPacketGuard()
     return n
 end
 
--- --- 4.3 Гашение флагов игрока ---------------------------------------------
+-- --- 4.3 Player flag suppression ---------------------------------------------
 local FLAG_FIELDS_NUM = {
     "FlagCount", "TotalFlags", "FlagTimestamp", "FlagLevel", "FlagSeverity",
     "SuspiciousHitCount", "EspTotalSimTraceCnt", "EspTotalImeFocusCnt",
@@ -15684,7 +15687,7 @@ local function killScreenshot()
     return n
 end
 
--- --- 4.7 Анти-детект отладки / эмулятора / хуков ---------------------------
+-- --- 4.7 Debug / emulator detection / хуков ---------------------------
 local function antiDebugDetectors()
     local n = 0
     local mods = {
@@ -15889,35 +15892,524 @@ _G.MirStarApplyAntiBan = applyAntiBan
 _G.MirStarAntiBanTick = antiBanWatchdogTick
 
 -- ============================================================================
--- АКТИВАЦИЯ
+-- АКТИВАЦИЯ: РЕЕСТР ВКЛЮЧАЕМЫХ ФУНКЦИЙ  (кнопка LUA BYPASS в Memory)
 -- ============================================================================
--- Порядок важен: сначала хуки (чтобы ловить всё, что грузится дальше), потом
--- точечные патчи, потом pak/antiban, потом сторож.
-stage("hook.require", function() return type(require) == "function" end)
-stage("sweep.loaded", function() return sweepLoaded(true) end)
-stage("targets.global", applyTableTargets)
-stage("tss.sdk", TssSdkBypass)
-stage("anosdk", AnoSDKBypass)
-stage("acm", EnhancedAntiCheatBypass)
-stage("initializers", ApplyNewBypasses)
-stage("advanced", applyAdvancedPatches)
-stage("crc", applyFullCRCFaker)
-stage("pak.checks", applyPakBypass)
-stage("antiban", applyAntiBan)
-stage("legacy.native", applyLegacyNative)
-stage("selfheal", installSelfHeal)
-stage("watchdog", installAntiBanWatchdog)
+-- Раньше весь bypass запускался одним махом и целиком. Теперь каждый блок
+-- зарегистрирован отдельным «юнитом»: в меню Memory -> LUA BYPASS его можно
+-- найти поиском, включить/выключить по одному и сразу увидеть, сработал он
+-- или упал (и с какой ошибкой).
+--
+-- Хук require/import уже стоит выше — он только перехватывает модули, которые
+-- игра грузит позже, сам по себе ничего не патчит.
+--
+-- ВАЖНО: основной чанк этого модуля уже упирается в лимит Lua на локальные
+-- переменные (200), поэтому весь код ниже живёт в отдельной функции, а
+-- зависимости передаются таблицей. Никаких новых local в основном чанке.
+-- ============================================================================
+_G.__MIRSTAR_BYPASS_DEPS = {
+    mp = modulePatches,
+    acp = AC_PATCHES,
+    pmp = PAK_MODULE_PATCHES,
+    cfg = CFG,
+    stats = S,
+    applyConfig = applyConfig,
+    matchConfig = matchConfig,
+    patchedOnce = patchedOnce,
+    resolveGlobal = resolveGlobal,
+    sweepLoaded = sweepLoaded,
+    applyTableTargets = applyTableTargets,
+    tss = TssSdkBypass,
+    anosdk = AnoSDKBypass,
+    acm = EnhancedAntiCheatBypass,
+    advanced = applyAdvancedPatches,
+    crc = applyFullCRCFaker,
+    selfheal = installSelfHeal,
+    native = applyLegacyNative,
+    netblocker = applyNetworkBlocker,
+    killglobals = killGlobalFunctions,
+    pakConsole = executePakConsoleCommands,
+    pakLibs = overridePakLibraries,
+    pakHashes = overrideGlobalHashes,
+    pakModules = patchPakLoadedModules,
+    pakImport = hookPakImport,
+    abPackets = installPacketGuard,
+    abFlags = sanitizePlayerFlags,
+    abBanUi = suppressBanScreens,
+    abTelemetry = killTelemetrySinks,
+    abShot = killScreenshot,
+    abDebug = antiDebugDetectors,
+    abStates = blockPlayerStateChanges,
+    abGetters = hardenAcGetters,
+    abWatchdog = installAntiBanWatchdog,
+    init = {
+        { "init.slua", "SLUA signature spoof", InitializeSLUABypass },
+        { "init.md5", "MD5 / checksum spoof", InitializeMD5Bypass },
+        { "init.skin", "Skin report blocker (puffer_tlog)", InitializeSkinBypass },
+        { "init.logblocker", "Log / screenshot blocker", InitializeLogBlocker },
+        { "init.scanner", "Scanner subsystem blocker", InitializeScannerBlocker },
+        { "init.replay", "Replay / telemetry blocker", InitializeReplayTelemetryBlocker },
+        { "init.reportflow", "Report flows (Aim / Hit / Attack)", InitializeReportFlowBlocker },
+        { "init.security", "Player security collectors", InitializePlayerSecurityBypass },
+        { "init.clientflow", "Client flows (Mrpcs / Circle)", InitializeClientFlowBypass },
+        { "init.heartbeat", "Heartbeat / timing", InitializeHeartbeatBypass },
+        { "init.swifthawk", "SwiftHawk", InitializeSwiftHawkBypass },
+        { "init.corona", "CoronaLab heap bypass", InitializeCoronaLabBypass },
+        { "init.modifier", "Modifier exception flag", InitializeModifierExceptionBypass },
+        { "init.simulate", "Simulate character location", InitializeSimulateCharacterLocationBypass },
+        { "init.shootverify", "Shoot verification", InitializeShootVerificationBypass },
+        { "init.netpacket", "Network packet block", InitializeNetworkPacketBlock },
+        { "init.achooks", "Anti-cheat hooks (HiggsBoson)", InitializeAntiCheatHooks },
+        { "init.antireport", "Anti-report subsystem", InitializeAntiReport },
+        { "init.gameplay", "Gameplay callbacks", InitializeGameplayBypass },
+        { "init.killsubs", "Kill all security subsystems", InitializeKillAllSubsystems },
+        { "init.protection", "Final protection flags", InitializeFinalProtection },
+    },
+}
 
--- AC-дамп при старте — только по флагу (пишет мегабайты на диск)
-if CFG.autoDump == true then
-    stage("ac.dump", acActivate)
-    if _G.mirstar_lua_dump then
-        stage("lua.dump", function() return _G.mirstar_lua_dump() end)
+_G.__MIRSTAR_UNITS_BOOT = function(D)
+    local S = D.stats
+    local CFG = D.cfg
+
+    local BR = _G.MIRSTAR_BYPASS_UNITS
+    if type(BR) ~= "table" then
+        BR = { list = {}, map = {}, order = 0, loaded = false, index = nil }
+        _G.MIRSTAR_BYPASS_UNITS = BR
     end
+
+    local function clean(s)
+        s = tostring(s or "")
+        s = s:gsub("[\r\n\t|]+", " ")
+        if #s > 200 then s = s:sub(1, 200) end
+        return s
+    end
+
+    local function hasIo()
+        return type(io) == "table" and type(io.open) == "function"
+    end
+
+    local function pathOf(key)
+        local p = _G[key]
+        if type(p) == "string" and p ~= "" then return p end
+        return nil
+    end
+
+    local function reg(id, group, title, run, defOn)
+        local u = BR.map[id]
+        if type(u) == "table" then
+            u.run = run or u.run
+            u.title = title or u.title
+            u.group = group or u.group
+            if u.state == nil then u.state = "idle" end
+            return u
+        end
+        BR.order = BR.order + 1
+        u = {
+            id = id, group = group, title = title, run = run,
+            def = (defOn ~= false), on = nil,
+            state = "idle", err = "", applied = 0, order = BR.order,
+        }
+        BR.list[#BR.list + 1] = u
+        BR.map[id] = u
+        return u
+    end
+
+    local function writePrefs()
+        local p = pathOf("__MIRSTAR_BYPASS_PREFS_PATH")
+        if not p or not hasIo() then return end
+        pcall(function()
+            local f = io.open(p, "w")
+            if not f then return end
+            for i = 1, #BR.list do
+                local u = BR.list[i]
+                f:write(u.id, "=", (u.on and "1" or "0"), "\n")
+            end
+            f:close()
+        end)
+    end
+
+    local function loadPrefs()
+        local p = pathOf("__MIRSTAR_BYPASS_PREFS_PATH")
+        if not p or not hasIo() then return end
+        pcall(function()
+            local f = io.open(p, "r")
+            if not f then return end
+            for line in f:lines() do
+                local id, v = line:match("^([^=]+)=(%d)")
+                if id and BR.map[id] then BR.map[id].pref = (v == "1") end
+            end
+            f:close()
+        end)
+    end
+
+    local function writeState()
+        local p = pathOf("__MIRSTAR_BYPASS_UNITS_PATH")
+        if not p or not hasIo() then return end
+        pcall(function()
+            local f = io.open(p, "w")
+            if not f then return end
+            f:write("v1\n")
+            for i = 1, #BR.list do
+                local u = BR.list[i]
+                f:write(u.id, "|", u.group, "|", clean(u.title), "|",
+                        (u.on and "1" or "0"), "|", u.state, "|", tostring(u.applied), "|",
+                        clean(u.err), "\n")
+            end
+            f:close()
+        end)
+    end
+
+    local function appendError(id, err)
+        local p = pathOf("__MIRSTAR_BYPASS_LOG_PATH")
+        if not p or not hasIo() then return end
+        pcall(function()
+            local f = io.open(p, "a")
+            if not f then return end
+            local t = (os and os.time and os.time()) or 0
+            f:write(tostring(t), "|", tostring(id), "|", clean(err), "\n")
+            f:close()
+        end)
+    end
+
+    local function runUnit(u)
+        if type(u) ~= "table" or type(u.run) ~= "function" then return false end
+        local ok, n, err = pcall(u.run)
+        if not ok then
+            u.state, u.err, u.applied = "fail", clean(n), 0
+            S.failed = S.failed + 1
+            if #S.errors < 20 then S.errors[#S.errors + 1] = tostring(u.id) .. ": " .. tostring(n) end
+            appendError(u.id, n)
+            return false
+        end
+        if err ~= nil then
+            u.state, u.err, u.applied = "fail", clean(err), 0
+            S.failed = S.failed + 1
+            if #S.errors < 20 then S.errors[#S.errors + 1] = tostring(u.id) .. ": " .. tostring(err) end
+            appendError(u.id, err)
+            return false
+        end
+        n = tonumber(n)
+        if n == nil then
+            u.state, u.err, u.applied = "ok", "", 0
+            return true
+        end
+        u.applied = n
+        if n <= 0 then
+            -- Модуль ещё не загружен или патчить нечего: не ошибка, но и не «ok».
+            u.state, u.err = "wait", ""
+        else
+            u.state, u.err = "ok", ""
+            S.applied = S.applied + n
+        end
+        return true
+    end
+
+    -- Поиск модуля: package.loaded -> короткое имя -> глобал, с пересборкой
+    -- индекса, если модуль подгрузился уже после старта.
+    local function buildIndex()
+        BR.index = {}
+        local pl = package and package.loaded
+        if type(pl) ~= "table" then return end
+        for k, v in pairs(pl) do
+            if type(k) == "string" and type(v) == "table" then
+                BR.index[k] = v
+                local leaf = k:match("([^%.]+)$")
+                if leaf and BR.index[leaf] == nil then BR.index[leaf] = v end
+            end
+        end
+    end
+
+    local function find(name)
+        if type(name) ~= "string" or name == "" then return nil end
+        if type(BR.index) ~= "table" then buildIndex() end
+        local m = BR.index[name]
+        if type(m) == "table" then return m end
+        local leaf = name:match("([^%.]+)$")
+        if leaf then
+            m = BR.index[leaf]
+            if type(m) == "table" then return m end
+        end
+        m = D.resolveGlobal(name)
+        if type(m) == "table" then return m end
+        buildIndex()
+        m = BR.index[name]
+        if type(m) == "table" then return m end
+        if leaf then
+            m = BR.index[leaf]
+            if type(m) == "table" then return m end
+        end
+        return nil
+    end
+
+    local function patchModule(name)
+        local m = find(name)
+        if type(m) ~= "table" then return 0 end
+        local cfg = D.mp[name] or D.acp[name] or D.pmp[name]
+        if type(cfg) ~= "table" then cfg = D.matchConfig(name) end
+        if type(cfg) ~= "table" then return 0 end
+        local n = D.applyConfig(m, cfg, name)
+        if n == 0 and D.patchedOnce[m] then return 1 end
+        return n
+    end
+
+    -- ------------------------------------------------------------------
+    -- ЮНИТЫ
+    -- ------------------------------------------------------------------
+    -- Ядро
+    reg("core.sweep", "CORE", "Scan already loaded modules", function()
+        return D.sweepLoaded(true)
+    end, true)
+    reg("core.targets", "CORE", "Patch global tables (_G.AvatarCheckCallback etc.)", function()
+        return D.applyTableTargets()
+    end, true)
+    reg("core.tss", "CORE", "TssSdk bypass", function()
+        D.tss(); return 1
+    end, true)
+    reg("core.anosdk", "CORE", "AnoSDK bypass", function()
+        D.anosdk(); return 1
+    end, true)
+    reg("core.acm", "CORE", "PlayerAntiCheatManager bypass", function()
+        D.acm(); return 1
+    end, true)
+    reg("core.advanced", "CORE", "Advanced patches (SubsystemMgr)", function()
+        return D.advanced()
+    end, true)
+    reg("core.crc", "CORE", "CRC / hash faker", function()
+        return D.crc()
+    end, true)
+    reg("core.selfheal", "CORE", "Self-heal (re-apply every 45 s)", function()
+        if D.selfheal() then return 1 end
+        return 0
+    end, true)
+
+    -- Инициализаторы
+    for i = 1, #D.init do
+        local e = D.init[i]
+        reg(e[1], "INIT", e[2], function()
+            local ok, err = pcall(e[3])
+            if not ok then return nil, err end
+            return 1
+        end, true)
+    end
+
+    -- Pak
+    reg("pak.console", "PAK", "Pak: engine console commands", function()
+        return D.pakConsole()
+    end, true)
+    reg("pak.libs", "PAK", "Pak: native libraries (Creative / STExtra)", function()
+        return D.pakLibs()
+    end, true)
+    reg("pak.hashes", "PAK", "Pak: global MD5 / CRC / SHA", function()
+        return D.pakHashes()
+    end, true)
+    reg("pak.modules", "PAK", "Pak: modules with pak/hash in name", function()
+        return D.pakModules()
+    end, true)
+    reg("pak.import", "PAK", "Pak: import() hook", function()
+        return D.pakImport()
+    end, true)
+
+    -- Антибан
+    reg("ab.packets", "ANTIBAN", "Packet / RPC interception", function()
+        CFG.blockPackets = true
+        return D.abPackets()
+    end, true)
+    reg("ab.flags", "ANTIBAN", "Player flag suppression", function()
+        return D.abFlags()
+    end, true)
+    reg("ab.banui", "ANTIBAN", "Ban screens -> noop", function()
+        return D.abBanUi()
+    end, true)
+    reg("ab.telemetry", "ANTIBAN", "Telemetry / crashes / analytics", function()
+        CFG.killTelemetry = true
+        return D.abTelemetry()
+    end, true)
+    reg("ab.screenshot", "ANTIBAN", "Anti-cheat screenshots", function()
+        return D.abShot()
+    end, true)
+    reg("ab.antidebug", "ANTIBAN", "Debug / emulator detection", function()
+        return D.abDebug()
+    end, true)
+    reg("ab.states", "ANTIBAN", "State change block (kick / ban)", function()
+        return D.abStates()
+    end, true)
+    reg("ab.getters", "ANTIBAN", "AC getters -> 0 / false", function()
+        return D.abGetters()
+    end, true)
+    reg("ab.watchdog", "ANTIBAN", "Watchdog", function()
+        if D.abWatchdog() then return 1 end
+        return 0
+    end, true)
+
+    -- Точечные патчи модулей
+    local function regTable(tbl, group, prefix)
+        local names = {}
+        for name, cfg in pairs(tbl) do
+            if type(name) == "string" and type(cfg) == "table" and type(cfg.table) ~= "string" then
+                names[#names + 1] = name
+            end
+        end
+        table.sort(names)
+        for i = 1, #names do
+            local name = names[i]
+            reg(prefix .. name, group, name, function()
+                return patchModule(name)
+            end, true)
+        end
+    end
+    regTable(D.mp, "MODULES", "mod:")
+    regTable(D.acp, "AC", "ac:")
+    regTable(D.pmp, "PAKMOD", "pakmod:")
+
+    -- Тяжёлое / рискованное — по умолчанию выключено
+    reg("misc.native", "MISC", "Native hooks (memcpy / ptrace / dlopen)", function()
+        return D.native()
+    end, false)
+    reg("misc.netblocker", "MISC", "Host blocker (login risk)", function()
+        return D.netblocker()
+    end, false)
+    reg("misc.killglobals", "MISC", "Cut globals (risky)", function()
+        local n = D.killglobals()
+        if n == nil then n = 1 end
+        return n
+    end, false)
+
+    -- Порядок в меню
+    local ORDER = { CORE = 1, INIT = 2, PAK = 3, ANTIBAN = 4, AC = 5, MODULES = 6, PAKMOD = 7, MISC = 8 }
+    table.sort(BR.list, function(a, b)
+        local ga, gb = ORDER[a.group] or 99, ORDER[b.group] or 99
+        if ga ~= gb then return ga < gb end
+        return a.order < b.order
+    end)
+
+    -- Первый запуск: НИЧЕГО не включаем автоматически — иначе нажатие на
+    -- LUA BYPASS сразу прогоняло бы весь модуль, а смысл как раз в том, чтобы
+    -- найти нужную функцию поиском и включить её (или нажать ALL ON один раз).
+    -- Дальше — только выбор пользователя, он сохраняется в prefs-файл.
+    if not BR.loaded then
+        loadPrefs()
+        for i = 1, #BR.list do
+            local u = BR.list[i]
+            if u.on == nil then
+                if u.pref ~= nil then u.on = u.pref else u.on = false end
+            end
+        end
+        BR.loaded = true
+    end
+
+    local function applyEnabled()
+        local ran = 0
+        for i = 1, #BR.list do
+            local u = BR.list[i]
+            if u.on then
+                runUnit(u)
+                ran = ran + 1
+            elseif u.state == "idle" then
+                u.state = "off"
+            end
+        end
+        writeState()
+        return ran
+    end
+
+    local function refreshPending()
+        for i = 1, #BR.list do
+            local u = BR.list[i]
+            if u.on and (u.state == "wait" or u.state == "fail" or u.state == "idle") then
+                runUnit(u)
+            end
+        end
+        writeState()
+    end
+
+    writePrefs()
+    applyEnabled()
+
+    -- ------------------------------------------------------------------
+    -- API (C++ дергает через LuaDoString)
+    -- ------------------------------------------------------------------
+    function _G.MirStarBypassSet(id, on)
+        local u = BR.map[id]
+        if type(u) ~= "table" then return false end
+        u.on = (on == true or on == 1 or on == "1")
+        writePrefs()
+        if u.on then
+            runUnit(u)
+        else
+            u.state, u.err = "off", ""
+        end
+        writeState()
+        return true
+    end
+
+    function _G.MirStarBypassRun(id)
+        local u = BR.map[id]
+        if type(u) ~= "table" then return false, "unknown unit" end
+        u.on = true
+        writePrefs()
+        local ok = runUnit(u)
+        writeState()
+        return ok, u.err
+    end
+
+    function _G.MirStarBypassSetAll(on)
+        local v = (on == true or on == 1 or on == "1")
+        for i = 1, #BR.list do
+            BR.list[i].on = v
+            if not v then BR.list[i].state = "off" end
+        end
+        writePrefs()
+        if v then applyEnabled() else writeState() end
+        return true, #BR.list
+    end
+
+    function _G.MirStarBypassRunAll()
+        for i = 1, #BR.list do BR.list[i].on = true end
+        writePrefs()
+        local n = applyEnabled()
+        writeState()
+        return n
+    end
+
+    function _G.MirStarBypassRefresh()
+        refreshPending()
+        return true
+    end
+
+    function _G.MirStarBypassWriteState()
+        writeState()
+        return true
+    end
+
+    function _G.MirStarBypassStateNow()
+        local onN, okN, failN, waitN = 0, 0, 0, 0
+        for i = 1, #BR.list do
+            local u = BR.list[i]
+            if u.on then onN = onN + 1 end
+            if u.state == "ok" then okN = okN + 1
+            elseif u.state == "fail" then failN = failN + 1
+            elseif u.state == "wait" then waitN = waitN + 1 end
+        end
+        return onN, okN, failN, waitN, #BR.list
+    end
+
+    function _G.MirStarBypassList()
+        local out = {}
+        for i = 1, #BR.list do
+            local u = BR.list[i]
+            out[i] = { id = u.id, group = u.group, title = u.title, on = u.on,
+                       state = u.state, err = u.err, applied = u.applied }
+        end
+        return out
+    end
+
+    _G.MirStarBypassRunEnabled = applyEnabled
+    _G.MirStarBypassRefreshPending = refreshPending
+    _G.MirStarBypassWriteNow = writeState
+    _G.MirStarBypassBooted = true
 end
 
-if CFG.netBlocker == true then stage("net.blocker", applyNetworkBlocker) end
-if CFG.killGlobals == true then stage("kill.globals", killGlobalFunctions) end
+_G.__MIRSTAR_UNITS_BOOT(_G.__MIRSTAR_BYPASS_DEPS)
+_G.__MIRSTAR_BYPASS_DEPS = nil
 
 -- ============================================================================
 -- ОТЧЁТ + ФАЙЛ СТАТУСА
@@ -15956,17 +16448,11 @@ _G.MirStarStats = S
 -- Ручной прогон из меню/консоли: _G.MirStarRunBypass()
 function _G.MirStarRunBypass()
     _G.__MIRSTAR_BYPASS_RUNNING = nil
+    -- Гоняем только включённые юниты (то, что отмечено в Memory -> LUA BYPASS).
     local ok, err = pcall(function()
-        sweepLoaded(true)
-        applyTableTargets()
-        TssSdkBypass()
-        AnoSDKBypass()
-        EnhancedAntiCheatBypass()
-        ApplyNewBypasses()
-        applyAdvancedPatches()
-        applyFullCRCFaker()
-        applyPakBypass()
-        applyAntiBan()
+        if _G.MirStarBypassRunEnabled then _G.MirStarBypassRunEnabled() end
+        if _G.MirStarBypassRefreshPending then _G.MirStarBypassRefreshPending() end
+        if _G.MirStarBypassWriteNow then _G.MirStarBypassWriteNow() end
     end)
     return ok, err
 end
@@ -17349,6 +17835,26 @@ static NSString *MirStarLuaSkinsBypassStatusAbsPath(void) {
     NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
     return [docs stringByAppendingPathComponent:@".mirstar_bypass_status.txt"];
+}
+
+// Реестр функций bypass: список юнитов (что можно включить по одному),
+// выбор пользователя и журнал ошибок Lua. Пишет Lua-модуль, читает меню.
+static NSString *MirStarLuaSkinsBypassUnitsAbsPath(void) {
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
+    return [docs stringByAppendingPathComponent:@".mirstar_bypass_units.txt"];
+}
+
+static NSString *MirStarLuaSkinsBypassPrefsAbsPath(void) {
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
+    return [docs stringByAppendingPathComponent:@".mirstar_bypass_prefs.txt"];
+}
+
+static NSString *MirStarLuaSkinsBypassLogAbsPath(void) {
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *docs = paths.count > 0 ? paths[0] : NSTemporaryDirectory();
+    return [docs stringByAppendingPathComponent:@".mirstar_bypass_errors.txt"];
 }
 
 static NSString *MirStarLuaSkinsAppVersionKey(void) {
@@ -19637,8 +20143,20 @@ static void MirStarLuaSkinsPrimeBypassEnv(bool clearStatusFile) {
         MirStarLuaSkinsResetBypassStats();
     }
     const char *pathUtf = statusPath.UTF8String ?: "";
+    NSString *unitsPath = MirStarLuaSkinsBypassUnitsAbsPath();
+    NSString *prefsPath = MirStarLuaSkinsBypassPrefsAbsPath();
+    NSString *logPath = MirStarLuaSkinsBypassLogAbsPath();
+    const char *unitsUtf = unitsPath.UTF8String ?: "";
+    const char *prefsUtf = prefsPath.UTF8String ?: "";
+    const char *logUtf = logPath.UTF8String ?: "";
     std::string pre = "pcall(function() _G.__MIRSTAR_BYPASS_STATUS_PATH=" +
                       EscapeLuaStringLiteral(pathUtf, strlen(pathUtf)) +
+                      " _G.__MIRSTAR_BYPASS_UNITS_PATH=" +
+                      EscapeLuaStringLiteral(unitsUtf, strlen(unitsUtf)) +
+                      " _G.__MIRSTAR_BYPASS_PREFS_PATH=" +
+                      EscapeLuaStringLiteral(prefsUtf, strlen(prefsUtf)) +
+                      " _G.__MIRSTAR_BYPASS_LOG_PATH=" +
+                      EscapeLuaStringLiteral(logUtf, strlen(logUtf)) +
                       " _G._BYPASS_LOADED=nil _G.__MIRSTAR_BYPASS_RUNNING=nil end)\n";
     RunLuaStringWhenSafe(pre.c_str());
 }
@@ -19699,13 +20217,28 @@ static const char kBypassPumpLoad[] =
     "local s=_G.__MirStarBypassBuf or ''\n"
     "_G.__MirStarBypassBuf=nil\n"
     "if s=='' then return end\n"
+    // Любая ошибка компиляции/исполнения модуля попадает в журнал ошибок Lua,
+    // его показывает окно LUA BYPASS (вкладка ERRORS).
+    "local function logerr(where,e)\n"
+    "  local p=_G.__MIRSTAR_BYPASS_LOG_PATH\n"
+    "  if type(p)~='string' or p=='' then return end\n"
+    "  if type(io)~='table' or type(io.open)~='function' then return end\n"
+    "  pcall(function()\n"
+    "    local h=io.open(p,'a')\n"
+    "    if not h then return end\n"
+    "    local t=tostring((os and os.time and os.time()) or 0)\n"
+    "    local m=tostring(e):gsub('[\\r\\n]+',' ')\n"
+    "    h:write(t..'|'..where..'|'..m..'\\n')\n"
+    "    h:close()\n"
+    "  end)\n"
+    "end\n"
     "local f,err=load(s)\n"
-    "if not f then _G.__MIRSTAR_BYPASS_LOAD_ERR=tostring(err) return end\n"
+    "if not f then _G.__MIRSTAR_BYPASS_LOAD_ERR=tostring(err) logerr('module',err) return end\n"
     "local ok,t=pcall(require,'common.time_ticker')\n"
     "if ok and t and t.AddTimerOnce then\n"
-    "  t.AddTimerOnce(0.2,function() pcall(f) end)\n"
+    "  t.AddTimerOnce(0.2,function() local o,e=pcall(f) if not o then logerr('module.run',e) end end)\n"
     "else\n"
-    "  pcall(f)\n"
+    "  local o,e=pcall(f) if not o then logerr('module.run',e) end\n"
     "end\n"
     "end)\n";
 
@@ -19734,7 +20267,7 @@ static void MirStarLuaSkinsBypassPump(int gen) {
 
     if (!MirStarLuaSkinsCanRunLua()) {
         // Lua ещё не готова (лобби грузится) — ждём, но не бесконечно.
-        if (++g_bypassPumpStall > 40) {
+        if (++g_bypassPumpStall > 900) {
             g_bypassPumpStall = 0;
             g_luaSkinsBypassState.store(3, std::memory_order_release);
             return;
@@ -19763,7 +20296,7 @@ static void MirStarLuaSkinsBypassPump(int gen) {
     const bool isLast = (g_bypassPumpOff + take >= g_bypassPumpTotal);
     if (!RunLuaString(cmd.c_str())) {
         // Игровой поток занят — повторяем этот же кусок, счётчик офсета не двигаем.
-        if (++g_bypassPumpStall > 40) {
+        if (++g_bypassPumpStall > 900) {
             g_bypassPumpStall = 0;
             RunLuaString("pcall(function() _G.__MirStarBypassBuf=nil end)\n");
             g_luaSkinsBypassState.store(2, std::memory_order_release);
@@ -19807,9 +20340,13 @@ bool MirStarLuaSkinsRunBypass(void) {
         return true;
     }
 
-    if (g_luaSkinsInMatch.load(std::memory_order_acquire) || !MirStarLuaSkinsGameInstance()) {
+    // Раньше здесь стоял жёсткий запрет на запуск в матче, из-за него bypass
+    // работал только если включить его в главном меню/лобби. Теперь запускать
+    // можно в любой момент: достаточно живого GameInstance (Lua-машина игры
+    // во время матча никуда не девается).
+    if (!MirStarLuaSkinsGameInstance()) {
         g_luaSkinsBypassState.store(3, std::memory_order_release);
-        NSLog(@"[MirStarLuaSkins] bypass skipped: Lua runtime not ready (match=%d)",
+        NSLog(@"[MirStarLuaSkins] bypass skipped: game instance not ready (match=%d)",
               g_luaSkinsInMatch.load(std::memory_order_acquire) ? 1 : 0);
         return false;
     }
@@ -19866,6 +20403,183 @@ bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModu
 
 int MirStarLuaSkinsBypassState(void) {
     return g_luaSkinsBypassState.load(std::memory_order_acquire);
+}
+
+// ============================================================================
+// LUA BYPASS: реестр функций (включение по одной из меню Memory)
+// ============================================================================
+namespace {
+struct MirStarBypassUnitRow {
+    std::string id, group, title, state, err;
+    int on = 0;
+    int applied = 0;
+};
+}
+
+static std::vector<MirStarBypassUnitRow> g_bypassUnitRows;
+static std::mutex g_bypassUnitLock;
+static NSTimeInterval g_bypassUnitMTime = -1.0;
+static CFAbsoluteTime g_bypassUnitCheckAt = 0.0;
+
+static void MirStarBypassUnitsReloadNow(void) {
+    std::vector<MirStarBypassUnitRow> rows;
+    NSString *path = MirStarLuaSkinsBypassUnitsAbsPath();
+    NSString *raw = path ? [NSString stringWithContentsOfFile:path
+                                                     encoding:NSUTF8StringEncoding
+                                                        error:nil]
+                         : nil;
+    if (raw.length > 0) {
+        NSArray<NSString *> *lines =
+            [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+        rows.reserve(lines.count);
+        for (NSString *line in lines) {
+            if (line.length == 0) continue;
+            if ([line hasPrefix:@"v1"]) continue;
+            NSArray<NSString *> *f = [line componentsSeparatedByString:@"|"];
+            if (f.count < 7) continue;
+            MirStarBypassUnitRow r;
+            r.id      = f[0].UTF8String ?: "";
+            r.group   = f[1].UTF8String ?: "";
+            r.title   = f[2].UTF8String ?: "";
+            r.on      = f[3].intValue;
+            r.state   = f[4].UTF8String ?: "";
+            r.applied = f[5].intValue;
+            r.err     = f[6].UTF8String ?: "";
+            if (!r.id.empty()) rows.push_back(std::move(r));
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_bypassUnitLock);
+    g_bypassUnitRows = std::move(rows);
+}
+
+static void MirStarMaybeReloadBypassUnits(void) {
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - g_bypassUnitCheckAt < 0.4) return;
+    g_bypassUnitCheckAt = now;
+    NSString *path = MirStarLuaSkinsBypassUnitsAbsPath();
+    NSDictionary *attrs = path ? [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] : nil;
+    NSDate *md = attrs ? attrs[NSFileModificationDate] : nil;
+    const NSTimeInterval mt = md ? md.timeIntervalSince1970 : 0.0;
+    if (mt != g_bypassUnitMTime) {
+        g_bypassUnitMTime = mt;
+        MirStarBypassUnitsReloadNow();
+    }
+}
+
+// Сколько функций в списке (0 = модуль ещё не отдал список).
+int MirStarLuaSkinsBypassUnitCount(void) {
+    MirStarMaybeReloadBypassUnits();
+    std::lock_guard<std::mutex> lock(g_bypassUnitLock);
+    return (int)g_bypassUnitRows.size();
+}
+
+// Одна строка для меню, поля через TAB:
+// id, group, title, on, state, applied, err
+bool MirStarLuaSkinsBypassUnitRowAt(int idx, char *out, int cap) {
+    if (!out || cap <= 0) return false;
+    out[0] = 0;
+    MirStarMaybeReloadBypassUnits();
+    std::lock_guard<std::mutex> lock(g_bypassUnitLock);
+    if (idx < 0 || idx >= (int)g_bypassUnitRows.size()) return false;
+    const MirStarBypassUnitRow &r = g_bypassUnitRows[(size_t)idx];
+    snprintf(out, (size_t)cap, "%s\t%s\t%s\t%d\t%s\t%d\t%s",
+             r.id.c_str(), r.group.c_str(), r.title.c_str(), r.on,
+             r.state.c_str(), r.applied, r.err.c_str());
+    return true;
+}
+
+int MirStarLuaSkinsBypassUnitsRevision(void) {
+    NSString *path = MirStarLuaSkinsBypassUnitsAbsPath();
+    NSDictionary *attrs = path ? [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] : nil;
+    NSDate *md = attrs ? attrs[NSFileModificationDate] : nil;
+    return (int)((md ? md.timeIntervalSince1970 : 0.0) * 1000.0) ^ (int)g_bypassUnitRows.size();
+}
+
+static bool MirStarLuaSkinsBypassEvalCommand(const std::string &code) {
+    if (code.empty()) return false;
+    if (pthread_main_np() == 0) {
+        const std::string copy = code;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            (void)MirStarLuaSkinsBypassEvalCommand(copy);
+        });
+        return true;
+    }
+    (void)MirStarResolveLuaCApi();
+    return RunLuaString(code.c_str());
+}
+
+bool MirStarLuaSkinsBypassSetUnit(const char *unitId, bool on) {
+    if (!unitId || !unitId[0]) return false;
+    const std::string lit = EscapeLuaStringLiteral(unitId, strlen(unitId));
+    const std::string cmd =
+        "pcall(function() local f=_G.MirStarBypassSet if f then f(" + lit + "," +
+        (on ? "true" : "false") + ") end end)\n";
+    return MirStarLuaSkinsBypassEvalCommand(cmd);
+}
+
+bool MirStarLuaSkinsBypassRunUnit(const char *unitId) {
+    if (!unitId || !unitId[0]) return false;
+    const std::string lit = EscapeLuaStringLiteral(unitId, strlen(unitId));
+    return MirStarLuaSkinsBypassEvalCommand(
+        "pcall(function() local f=_G.MirStarBypassRun if f then f(" + lit + ") end end)\n");
+}
+
+bool MirStarLuaSkinsBypassSetAllUnits(bool on) {
+    return MirStarLuaSkinsBypassEvalCommand(
+        on ? "pcall(function() local f=_G.MirStarBypassSetAll if f then f(true) end end)\n"
+           : "pcall(function() local f=_G.MirStarBypassSetAll if f then f(false) end end)\n");
+}
+
+bool MirStarLuaSkinsBypassRunAllUnits(void) {
+    return MirStarLuaSkinsBypassEvalCommand(
+        "pcall(function() local f=_G.MirStarBypassRunAll if f then f() end end)\n");
+}
+
+bool MirStarLuaSkinsBypassRescan(void) {
+    return MirStarLuaSkinsBypassEvalCommand(
+        "pcall(function() local f=_G.MirStarBypassRefresh if f then f() end end)\n");
+}
+
+// Кнопка LUA BYPASS: если модуль ещё не отдал список — запускаем инжект.
+// Сам прогон ничего не применяет сверх выбранного в меню.
+bool MirStarLuaSkinsBypassEnsureReady(void) {
+    MirStarMaybeReloadBypassUnits();
+    if (MirStarLuaSkinsBypassUnitCount() > 0) return true;
+    return MirStarLuaSkinsRunBypass();
+}
+
+// Последние строки журнала ошибок Lua (какая функция упала и почему).
+int MirStarLuaSkinsBypassErrorLog(char *out, int cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = 0;
+    NSString *path = MirStarLuaSkinsBypassLogAbsPath();
+    NSString *raw = path ? [NSString stringWithContentsOfFile:path
+                                                     encoding:NSUTF8StringEncoding
+                                                        error:nil]
+                         : nil;
+    if (raw.length == 0) return 0;
+    NSArray<NSString *> *lines =
+        [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    const NSUInteger keep = 40;
+    const NSUInteger start = lines.count > keep ? lines.count - keep : 0;
+    NSMutableString *tail = [NSMutableString string];
+    for (NSUInteger i = start; i < lines.count; i++) {
+        NSString *ln = lines[i];
+        if (ln.length == 0) continue;
+        [tail appendString:ln];
+        [tail appendString:@"\n"];
+    }
+    const char *utf = tail.UTF8String ?: "";
+    const size_t n = strlen(utf);
+    const size_t take = n < (size_t)(cap - 1) ? n : (size_t)(cap - 1);
+    memcpy(out, utf, take);
+    out[take] = 0;
+    return (int)take;
+}
+
+void MirStarLuaSkinsBypassClearErrorLog(void) {
+    NSString *path = MirStarLuaSkinsBypassLogAbsPath();
+    if (path) [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
 }
 
 void MirStarLuaSkinsStart(void) {
