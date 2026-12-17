@@ -2,6 +2,7 @@
  
 
 #import "Engine.h"
+#include "SkinHack.h"
 #import "WOLFLicense.h"
 #include "menu.h"
 #include "esp.h"
@@ -2059,6 +2060,9 @@ std::vector<ASTExtraPlayerCharacter *> PlayerCharacter;
                             g_LocalPlayer = localPlayer;
                             g_PlayerController = localPlayerController;
                             g_LocalController = localPlayerController;
+
+                            // --- SkinHack: скины + патчи анти-чита (раздел меню SkinHack)
+                            SkinHackTick((void *)localPlayer, (void *)localPlayerController);
 
                         auto* camera = localPlayer->ThirdPersonCameraComponent;
                         static uintptr_t previousCamera = 0;
