@@ -17,6 +17,7 @@
 #include <utility>
 #import <Metal/Metal.h>
 #include <string>
+#include <string.h>
 #import "Engine.h"
 #import "WOLFLicense.h"
 #import "mahoa.h"
@@ -30,6 +31,7 @@
 #include "menu.h"
 #import <sys/sysctl.h>
 #import "MirStarLuaSkins.h"
+#import "MirStarBypass.h"
 #import <sys/stat.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -38,8 +40,6 @@
 #include "ESP/menu_navigation_assets.h"
 #include <cmath>
 #include <cfloat>
-#include <cctype>
-#include <cstdlib>
 #include <cstdio>
 #include <vector>
 #include <mach/mach.h>
@@ -1424,239 +1424,6 @@ namespace CyberMenu {
 // HMOOD__TG@i_8_f
 
 
-// ===========================================================================
-// LUA BYPASS — окно со списком функций bypass
-// ===========================================================================
-// Кнопка в Memory открывает это окно. Сам список (какие функции есть, что
-// включено, что упало и с какой ошибкой) готовит Lua-модуль, C++ его читает.
-// Все символы берём через dlsym: Menu.mm собирается с любой версией
-// MirStarLuaSkins.h/.mm и не валит линковку, если .mm остался старый.
-namespace LuaBypassUi {
-
-    struct Api {
-        int  (*count)() = nullptr;
-        bool (*rowAt)(int, char *, int) = nullptr;
-        bool (*setUnit)(const char *, bool) = nullptr;
-        bool (*setAll)(bool) = nullptr;
-        bool (*runAll)() = nullptr;
-        bool (*rescan)() = nullptr;
-        bool (*ensure)() = nullptr;
-        int  (*errLog)(char *, int) = nullptr;
-        bool ok = false;
-    };
-
-    static Api &api() {
-        static Api a;
-        static bool inited = false;
-        if (!inited) {
-            inited = true;
-            a.count  = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassUnitCount"));
-            a.rowAt  = reinterpret_cast<bool (*)(int, char *, int)>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassUnitRowAt"));
-            a.setUnit = reinterpret_cast<bool (*)(const char *, bool)>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassSetUnit"));
-            a.setAll = reinterpret_cast<bool (*)(bool)>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassSetAllUnits"));
-            a.runAll = reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassRunAllUnits"));
-            a.rescan = reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassRescan"));
-            a.ensure = reinterpret_cast<bool (*)()>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassEnsureReady"));
-            a.errLog = reinterpret_cast<int (*)(char *, int)>(dlsym(RTLD_DEFAULT, "MirStarLuaSkinsBypassErrorLog"));
-            a.ok = (a.count && a.rowAt && a.setUnit);
-        }
-        return a;
-    }
-
-    struct Row {
-        std::string id, group, title, state, err;
-        bool on = false;
-        int applied = 0;
-    };
-
-    static bool open = false;
-    static char filter[64] = {0};
-    static bool showErrors = false;
-    static std::vector<Row> rows;
-    static std::string errText;
-    static double lastRefresh = 0.0;
-
-    static int unitTotal() {
-        Api &a = api();
-        return a.count ? a.count() : 0;
-    }
-
-    static std::string lowered(std::string v) {
-        for (auto &ch : v) ch = (char)tolower((unsigned char)ch);
-        return v;
-    }
-
-    static void parseRow(const char *line, Row &r) {
-        std::vector<std::string> f;
-        std::string cur;
-        for (const char *p = line; *p; ++p) {
-            if (*p == '\t') { f.push_back(cur); cur.clear(); } else cur.push_back(*p);
-        }
-        f.push_back(cur);
-        if (f.size() < 7) return;
-        r.id = f[0];
-        r.group = f[1];
-        r.title = f[2];
-        r.on = (f[3] == "1");
-        r.state = f[4];
-        r.applied = atoi(f[5].c_str());
-        r.err = f[6];
-    }
-
-    static void refresh(bool force) {
-        const double now = ImGui::GetTime();
-        if (!force && now - lastRefresh < 0.35) return;
-        lastRefresh = now;
-        Api &a = api();
-        std::vector<Row> next;
-        if (a.count && a.rowAt) {
-            const int n = a.count();
-            next.reserve((size_t)(n > 0 ? n : 0));
-            for (int i = 0; i < n; ++i) {
-                char buf[640];
-                if (!a.rowAt(i, buf, (int)sizeof(buf))) continue;
-                Row r;
-                parseRow(buf, r);
-                if (!r.id.empty()) next.push_back(std::move(r));
-            }
-        }
-        rows = std::move(next);
-        char log[8192];
-        const int len = a.errLog ? a.errLog(log, (int)sizeof(log)) : 0;
-        errText.assign(log, len > 0 ? (size_t)len : 0);
-    }
-
-    static void draw() {
-        if (!open) return;
-        Api &a = api();
-        refresh(false);
-
-        ImGuiIO &io = ImGui::GetIO();
-        if (io.DisplaySize.x < 32.f || io.DisplaySize.y < 32.f) return;
-        const float w = ImMin(io.DisplaySize.x * 0.92f, 780.f);
-        const float h = ImMin(io.DisplaySize.y * 0.88f, 600.f);
-
-        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
-        ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * .5f, (io.DisplaySize.y - h) * .5f),
-                                ImGuiCond_Always);
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.02f, 0.035f, 0.97f));
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.05f, 0.05f, 0.075f, 1.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 10));
-
-        bool visible = true;
-        if (ImGui::Begin("LUA BYPASS", &visible,
-                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
-            int nOn = 0, nOk = 0, nFail = 0, nWait = 0;
-            for (const Row &r : rows) {
-                if (r.on) nOn++;
-                if (r.state == "ok") nOk++;
-                else if (r.state == "fail") nFail++;
-                else if (r.state == "wait") nWait++;
-            }
-
-            ImGui::Text("Functions: %d   enabled: %d   OK: %d   FAIL: %d   WAIT: %d",
-                        (int)rows.size(), nOn, nOk, nFail, nWait);
-            if (!rows.empty() && nOn == 0) {
-                ImGui::TextColored(ImVec4(1.f, .78f, .25f, 1.f),
-                                   "Nothing is enabled. Press ALL ON (once - the choice is saved),");
-                ImGui::TextColored(ImVec4(1.f, .78f, .25f, 1.f),
-                                   "or find the function you need in the search field.");
-            }
-
-            if (rows.empty()) {
-                ImGui::TextColored(ImVec4(1.f, .78f, .25f, 1.f),
-                                   "Module has not published the list yet.");
-                ImGui::TextDisabled("Join the lobby (or press retry) - the Lua module loads first.");
-                if (ImGui::Button("RETRY LOADING")) {
-                    if (a.ensure) a.ensure();
-                    refresh(true);
-                }
-            } else {
-                if (ImGui::Button("ALL ON")) {
-                    if (a.setAll) a.setAll(true);
-                    refresh(true);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("ALL OFF")) {
-                    if (a.setAll) a.setAll(false);
-                    refresh(true);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("RESCAN")) {
-                    if (a.rescan) a.rescan();
-                    refresh(true);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button(showErrors ? "HIDE ERRORS" : "ERRORS"))
-                    showErrors = !showErrors;
-                ImGui::SameLine();
-                if (ImGui::Button("REFRESH")) refresh(true);
-
-                ImGui::SetNextItemWidth(-1.f);
-                ImGui::InputText("##lua_bypass_filter", filter, sizeof(filter));
-
-                const std::string q = lowered(std::string(filter));
-                const float listH = h * (showErrors ? 0.46f : 0.68f);
-                ImGui::BeginChild("##lua_bypass_list", ImVec2(0, listH), true);
-                int shown = 0;
-                for (int i = 0; i < (int)rows.size(); ++i) {
-                    Row &r = rows[(size_t)i];
-                    if (!q.empty()) {
-                        const std::string hay = lowered(r.title + " " + r.id + " " + r.group);
-                        if (hay.find(q) == std::string::npos) continue;
-                    }
-                    shown++;
-                    ImGui::PushID(i);
-                    bool on = r.on;
-                    if (ImGui::Checkbox("##on", &on)) {
-                        r.on = on;
-                        if (a.setUnit) a.setUnit(r.id.c_str(), on);
-                    }
-                    ImGui::SameLine();
-
-                    ImVec4 col(0.62f, 0.63f, 0.68f, 1.f);
-                    const char *tag = "OFF";
-                    if (r.on) {
-                        if (r.state == "ok") { col = ImVec4(.32f, .86f, .45f, 1.f); tag = "OK"; }
-                        else if (r.state == "fail") { col = ImVec4(.95f, .28f, .28f, 1.f); tag = "FAIL"; }
-                        else if (r.state == "wait") { col = ImVec4(.95f, .78f, .28f, 1.f); tag = "WAIT"; }
-                        else { col = ImVec4(.75f, .75f, .80f, 1.f); tag = "ON"; }
-                    }
-                    ImGui::TextColored(col, "%-30s", r.title.c_str());
-                    ImGui::SameLine(0.f, 8.f);
-                    ImGui::TextColored(col, "[%s]", tag);
-                    if (r.on && r.applied > 0) {
-                        ImGui::SameLine(0.f, 6.f);
-                        ImGui::TextDisabled("+%d", r.applied);
-                    }
-                    if (ImGui::IsItemHovered()) {
-                        if (!r.err.empty()) ImGui::SetTooltip("%s\n%s", r.id.c_str(), r.err.c_str());
-                        else ImGui::SetTooltip("%s", r.id.c_str());
-                    }
-                    ImGui::PopID();
-                }
-                if (shown == 0 && !q.empty())
-                    ImGui::TextDisabled("Nothing found for \"%s\".", filter);
-                ImGui::EndChild();
-
-                if (showErrors) {
-                    ImGui::TextDisabled("Lua error log (last lines):");
-                    ImGui::BeginChild("##lua_bypass_errs", ImVec2(0, h * 0.20f), true);
-                    if (errText.empty())
-                        ImGui::TextDisabled("Empty - no errors.");
-                    else
-                        ImGui::TextWrapped("%s", errText.c_str());
-                    ImGui::EndChild();
-                }
-            }
-        }
-        ImGui::End();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(2);
-        open = visible;
-    }
-}
-
     static void frame(const Canvas& c, int& page) {
         // WOLF 2026 monochrome reference: centered wolf mark, horizontal navigation,
         // and a single large outlined content surface.
@@ -2424,7 +2191,9 @@ namespace LuaBypassUi {
                     configManager::putBoolean(config, "SETTINGS", "IPADVIEW", WideView);
             }
          
-       if (toggle(c, "LuaSkins RISKBAN", "##memory_luaskins", &LuaSkinsEnabled,
+       // Скины и Lua-bypass — два независимых тумблера.
+        // Слева LuaSkins RISKBAN (как было), справа — LUA BYPASS.
+        if (toggle(c, "LuaSkins RISKBAN", "##memory_luaskins", &LuaSkinsEnabled,
                    287.f, 480.f, 315.f, Wand)) {
             [NSUserDefaults.standardUserDefaults setBool:LuaSkinsEnabled forKey:@"HMOODLuaSkins"];
             [NSUserDefaults.standardUserDefaults synchronize];
@@ -2434,52 +2203,138 @@ namespace LuaBypassUi {
             HMOODRestartGame();
         }
 
-        // LUA BYPASS — отдельная кнопка справа от RISKBAN (независимо от LuaSkins).
-        // Открывает окно со списком функций bypass: поиск, включение по одной,
-        // статус каждой функции и журнал ошибок Lua.
-        {
-            const int totalFns = LuaBypassUi::unitTotal();
-            static char luaLabel[64];
-            if (totalFns > 0)
-                snprintf(luaLabel, sizeof(luaLabel), "LUA BYPASS: %d FUNC", totalFns);
-            else
-                snprintf(luaLabel, sizeof(luaLabel), "LUA BYPASS");
-            panel(c, 638.f, 480.f, 315.f, 36.f);
-            icon(c, MemoryChip, 642.f, 486.f, 23, Red);
-            c.text(675.f, 486.f, luaLabel, 21, White, 230.f);
-            if (hit(c, "##memory_lua_bypass", 638.f, 480.f, 315.f, 36.f, true,
-                    "Open the list of bypass functions (search, per-function switches, status, Lua errors)")) {
-                LuaBypassUi::open = true;
-                if (totalFns == 0 && LuaBypassUi::api().ensure)
-                    LuaBypassUi::api().ensure();
-                LuaBypassUi::refresh(true);
-            }
+        // Bypass живёт в отдельном файле (MirStarBypass.mm) и от тумблера
+        // скинов не зависит. Перезапуск игры не нужен — инжектится на лету.
+        if (toggle(c, "LUA BYPASS", "##memory_luabypass", &MirStarBypassEnabled,
+                   638.f, 480.f, 315.f, Shield)) {
+            [NSUserDefaults.standardUserDefaults setBool:MirStarBypassEnabled
+                                                  forKey:@"HMOODLuaBypass"];
+            [NSUserDefaults.standardUserDefaults synchronize];
+            MirStarBypassOnEnabledChanged();
         }
-        
+
+        // Статус прогона: сколько патчей легло / сколько упало.
+        {
+            const int bypassState = MirStarBypassState();
+            int nApplied = 0, nFailed = 0, nModules = 0, nTables = 0, nRuns = 0;
+            const char* firstErr = nullptr;
+            const bool haveStats = MirStarBypassGetStats(&nApplied, &nFailed, &nModules,
+                                                         &nTables, &nRuns, &firstErr);
+            panel(c, 287.f, 524.f, 270.f, 44.f);
+            icon(c, Wand, 295.f, 534.f, 22,
+                 !MirStarBypassEnabled
+                     ? Muted
+                     : bypassState == 1 ? (nFailed > 0 ? IM_COL32(255, 200, 70, 255)
+                                                       : IM_COL32(70, 220, 120, 255))
+                                        : bypassState == 2 ? IM_COL32(255, 70, 70, 255) : Red);
+            c.text(330.f, 528.f, MirStarBypassStatusText(), 17, White, 220.f);
+
+            static char bypassTip[420];
+            if (haveStats)
+                snprintf(bypassTip, sizeof(bypassTip),
+                         "Run the built-in bypass Lua now  ·  applied %d  ·  failed %d  ·  modules %d  ·  tables %d  ·  runs %d%s%s",
+                         nApplied, nFailed, nModules, nTables, nRuns,
+                         firstErr ? "  ·  err: " : "", firstErr ? firstErr : "");
+            else
+                snprintf(bypassTip, sizeof(bypassTip),
+                         "Run the built-in bypass Lua now  ·  not run yet");
+            if (hit(c, "##memory_bypass_run", 287.f, 524.f, 270.f, 44.f, true, bypassTip))
+                notifyFeature("LUA BYPASS", Wand, MirStarBypassRun());
+        }
+
+        // Кнопка списка функций антибана (каждая включается отдельно).
+        {
+            panel(c, 638.f, 524.f, 315.f, 44.f);
+            icon(c, List, 650.f, 534.f, 20, MirStarBypassEnabled ? Red : Muted);
+            c.text(680.f, 530.f, "BYPASS FUNCTIONS", 18, White, 170.f);
+            static char featCount[48];
+            snprintf(featCount, sizeof(featCount), "%d/%d",
+                     MirStarBypassEnabledCount(), MirStarBypassFeatureCount());
+            c.text(856.f, 533.f, featCount, 15, Muted, 60.f);
+            if (hit(c, "##memory_bypass_options", 638.f, 524.f, 315.f, 44.f, true,
+                    "Choose which anti-ban functions to load (each one separately)"))
+                ImGui::OpenPopup("Bypass functions");
+
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
+            ImGui::SetNextWindowSize(ImVec2(640.f, 560.f), ImGuiCond_Appearing);
+            if (ImGui::BeginPopup("Bypass functions")) {
+                static char bypassSearch[64] = "";
+                ImGui::TextUnformatted("LUA BYPASS  —  FUNCTIONS");
+                ImGui::SameLine();
+                ImGui::TextDisabled("%d / %d ON", MirStarBypassEnabledCount(),
+                                    MirStarBypassFeatureCount());
+                ImGui::TextDisabled("search function...");
+                ImGui::InputText("##bypass_search", bypassSearch, IM_ARRAYSIZE(bypassSearch));
+                if (ImGui::Button("ENABLE ALL")) {
+                    MirStarBypassEnableAll(true);
+                    notifyFeature("ALL BYPASS", Wand, true);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("DISABLE ALL")) {
+                    MirStarBypassEnableAll(false);
+                    notifyFeature("ALL BYPASS", Wand, false);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("RUN NOW"))
+                    notifyFeature("LUA BYPASS", Wand, MirStarBypassRun());
+                ImGui::Separator();
+
+                auto bfLower = [](std::string v) {
+                    for (char& ch : v)
+                        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+                    return v;
+                };
+                const std::string needle = bfLower(bypassSearch);
+                auto bfMatch = [&](const char* text) {
+                    if (needle.empty()) return true;
+                    return bfLower(text ? text : "").find(needle) != std::string::npos;
+                };
+
+                ImGui::BeginChild("##bypass_list", ImVec2(0.f, 0.f), false);
+                const char* lastGroup = nullptr;
+                for (int fi = 0; fi < MirStarBypassFeatureCount(); ++fi) {
+                    const char* fid = MirStarBypassFeatureId(fi);
+                    const char* flabel = MirStarBypassFeatureLabel(fi);
+                    const char* fgroup = MirStarBypassFeatureGroup(fi);
+                    const char* fhint = MirStarBypassFeatureHint(fi);
+                    const char* fstat = MirStarBypassFeatureStatus(fi);
+                    if (!bfMatch(flabel) && !bfMatch(fid) && !bfMatch(fgroup) && !bfMatch(fhint))
+                        continue;
+                    if (!lastGroup || strcmp(lastGroup, fgroup) != 0) {
+                        lastGroup = fgroup;
+                        ImGui::Spacing();
+                        ImGui::TextColored(ImVec4(1.f, .33f, .42f, 1.f), "%s", fgroup);
+                        ImGui::Separator();
+                    }
+                    bool on = MirStarBypassFeatureGet(fi);
+                    char uid[192];
+                    snprintf(uid, sizeof(uid), "%s##bf_%d", flabel, fi);
+                    if (ImGui::Checkbox(uid, &on)) {
+                        MirStarBypassFeatureSet(fi, on);
+                        notifyFeature(flabel, Wand, on);
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", fhint);
+                    const bool isOk = strcmp(fstat, "ok") == 0;
+                    const bool isFail = strncmp(fstat, "fail", 4) == 0;
+                    ImGui::SameLine();
+                    ImGui::TextColored(isOk ? ImVec4(.27f, .86f, .47f, 1.f)
+                                            : isFail ? ImVec4(1.f, .35f, .35f, 1.f)
+                                                     : ImVec4(.55f, .55f, .60f, 1.f),
+                                       "· %s", fstat);
+                }
+                ImGui::EndChild();
+                ImGui::EndPopup();
+            }
+            ImGui::PopStyleVar();
+        }
+
         if (WideView) {
             float view = (float)WideValue;
             const bool committed = slider(c, "##ipad_view_inline", "Wide", &view, 80.f, 160.f,
                                            287, 430, 315, Phone);
             WideValue = ImClamp((int)std::lround(view), 80, 160);
             if (committed) configManager::putInteger(config, "SETTINGS", "TPP", WideValue);
-        }
-        float rightY = 524.f;
-        if (IsCrossHair) {
-            if (slider(c, "##memory_cross_size", "Cross Size", &crosshairSizeSlider, 0.f, 20.f,
-                       638, rightY, 315, Target))
-                configManager::putFloat(config, "MEMORY", "CROSSSIZE", crosshairSizeSlider);
-            rightY += 48.f;
-        }
-        if (MemoryRainbow) {
-            if (slider(c, "##memory_rainbow_speed", "Rainbow", &MemoryRainbowSpeed, .1f, 2.4f,
-                       638, rightY, 315, Wand))
-                configManager::putFloat(config, "MEMORY", "RAINBOW_SPEED", MemoryRainbowSpeed);
-            rightY += 48.f;
-        }
-        if (MemoryCrossSpin) {
-            if (slider(c, "##memory_cross_spin_speed", "Spin Speed", &MemoryCrossSpinSpeed, 0.f, 180.f,
-                       638, rightY, 315, Reset))
-                configManager::putFloat(config, "MEMORY", "CROSSSPIN_SPEED", MemoryCrossSpinSpeed);
         }
         icon(c, Gear, 576, 556, 18, Muted);
         if (hit(c, "##memory_more", 564, 545, 38, 38, true, "More memory options"))
@@ -2490,6 +2345,23 @@ namespace LuaBypassUi {
                 MenuLocale::sliderFloat("Zoom", &MemoryZoomFov, 20.f, 90.f, "%.0f deg");
                 if (ImGui::IsItemDeactivatedAfterEdit())
                     configManager::putFloat(config, "MEMORY", "ZOOM_FOV", MemoryZoomFov);
+            }
+            // Раньше эти три слайдера висели справа в 430..563 — место заняла
+            // кнопка LUA BYPASS и панель функций, поэтому они переехали сюда.
+            if (IsCrossHair) {
+                MenuLocale::sliderFloat("Cross size", &crosshairSizeSlider, 0.f, 20.f, "%.1f");
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    configManager::putFloat(config, "MEMORY", "CROSSSIZE", crosshairSizeSlider);
+            }
+            if (MemoryRainbow) {
+                MenuLocale::sliderFloat("Rainbow speed", &MemoryRainbowSpeed, .1f, 2.4f, "%.2f");
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    configManager::putFloat(config, "MEMORY", "RAINBOW_SPEED", MemoryRainbowSpeed);
+            }
+            if (MemoryCrossSpin) {
+                MenuLocale::sliderFloat("Cross spin speed", &MemoryCrossSpinSpeed, 0.f, 180.f, "%.0f");
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    configManager::putFloat(config, "MEMORY", "CROSSSPIN_SPEED", MemoryCrossSpinSpeed);
             }
             if (featureCheckbox("Fast Drop", &IsFastDrop, Bolt))
                 configManager::putBoolean(config, "MEMORY", "FASTDROP", IsFastDrop);
@@ -2612,7 +2484,6 @@ namespace LuaBypassUi {
 // HMOOD__TG@i_8_f
 
 
-
     static void render() {
         static PageMotion motion;
         if (!MenDeal) {
@@ -2691,7 +2562,6 @@ namespace LuaBypassUi {
                 motion.shown = false;
         }
         ImGui::End();
-        LuaBypassUi::draw();
         ImGui::PopFont();
         renderNotices();
     }
@@ -2730,6 +2600,15 @@ void RenderMenu() {
             MirStarLuaSkinsOnEnabledChanged();
             if (LuaSkinsEnabled)
                 MirStarLuaSkinsSyncSettings();
+        }
+
+        // Bypass восстанавливается отдельно от скинов: свой ключ, свой старт.
+        MirStarBypassFeaturesLoad();
+        NSNumber* storedBypass = [NSUserDefaults.standardUserDefaults objectForKey:@"HMOODLuaBypass"];
+        const bool desiredBypass = storedBypass ? storedBypass.boolValue : false;
+        if (desiredBypass != MirStarBypassEnabled) {
+            MirStarBypassEnabled = desiredBypass;
+            MirStarBypassOnEnabledChanged();
         }
     }
 

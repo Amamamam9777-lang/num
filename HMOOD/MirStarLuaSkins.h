@@ -44,40 +44,21 @@ void MirStarLuaSkinsSetFrameBusy(bool busy);
 void MirStarLuaSkinsSetInMatch(bool inMatch);
 const char *MirStarLuaSkinsStatusText(void);
 
-// Ручной запуск anti-cheat bypass (кнопка в Memory).
-// Возвращает true, если чанк был отдан в Lua-машину игры.
-bool MirStarLuaSkinsRunBypass(void);
-// 0 = ещё не запускали, 1 = применён, 2 = ошибка запуска, 3 = Lua ещё не готов
-int  MirStarLuaSkinsBypassState(void);
-// Итог последнего прогона bypass (читается из отчёта Lua-модуля).
-// Возвращает true, если отчёт удалось разобрать.
-bool MirStarLuaSkinsGetBypassStats(int *outApplied, int *outFailed, int *outModules,
-                                   int *outTables, int *outRuns, const char **outFirstError);
 void MirStarLuaSkinsGetPerfStats(int *outInjected, int *outShadowVt, uint32_t *outCoronaHits,
                                  uint32_t *outLuaFlushCount, uint32_t *outLuaFlushPeakMsX10);
 
 // ---------------------------------------------------------------------------
-// LUA BYPASS: реестр функций bypass (кнопка в Memory -> отдельное окно).
-// Каждый блок модуля (ядро, инициализаторы, pak, антибан, точечные патчи
-// модулей) — отдельный юнит: его можно найти поиском, включить/выключить
-// по одному и увидеть состояние (ok / wait / fail + текст ошибки).
+// Shared Lua VM bridge — используется отдельным модулем MirStarBypass.mm.
 // ---------------------------------------------------------------------------
-// Сколько функций в списке (0 = модуль ещё не отдал список).
-int  MirStarLuaSkinsBypassUnitCount(void);
-// Строка списка, поля через TAB: id, group, title, on, state, applied, err.
-bool MirStarLuaSkinsBypassUnitRowAt(int idx, char *out, int cap);
-// Монотонный номер версии списка — меню по нему понимает, что пора перечитать.
-int  MirStarLuaSkinsBypassUnitsRevision(void);
-bool MirStarLuaSkinsBypassSetUnit(const char *unitId, bool on);
-bool MirStarLuaSkinsBypassRunUnit(const char *unitId);
-bool MirStarLuaSkinsBypassSetAllUnits(bool on);
-bool MirStarLuaSkinsBypassRunAllUnits(void);
-bool MirStarLuaSkinsBypassRescan(void);
-// Если модуль ещё не отдал список — запускает инжект bypass в Lua.
-bool MirStarLuaSkinsBypassEnsureReady(void);
-// Журнал ошибок Lua: последние строки (функция + текст ошибки).
-int  MirStarLuaSkinsBypassErrorLog(char *out, int cap);
-void MirStarLuaSkinsBypassClearErrorLog(void);
+// Это ТОЛЬКО доступ к Lua-машине игры (резолв luaL_loadbufferx / pcall /
+// setTop и запуск чанка на игровом потоке). От тумблера LuaSkins RISKBAN
+// мост не зависит: bypass работает и при выключенных скинах.
+//
+// Все вызовы — с главного потока (или через dispatch_async на main).
+bool MirStarLuaBridgePrewarm(void);       // прогреть резолверы (можно из фона)
+bool MirStarLuaBridgeRuntimeReady(void);  // Lua-машина игры уже доступна
+bool MirStarLuaBridgeCanRun(void);        // не занят кадр / нет паузы
+bool MirStarLuaBridgeRun(const char *code); // выполнить чанк, true = принят
 
 #ifdef __cplusplus
 }
