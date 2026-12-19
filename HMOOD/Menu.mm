@@ -30,6 +30,7 @@
 #include "menu.h"
 #import <sys/sysctl.h>
 #import "MirStarLuaSkins.h"
+#import "MirStarACBypass.h"
 #import <sys/stat.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -2198,6 +2199,29 @@ namespace CyberMenu {
                 MirStarLuaSkinsSyncSettings();
             HMOODRestartGame();
         }
+
+        if (toggle(c, "Anti-Ban SDK", "##memory_acbypass", &ACBypassEnabled,
+                   287.f, 517.f, 315.f, Shield)) {
+            [NSUserDefaults.standardUserDefaults setBool:ACBypassEnabled forKey:@"MirStarACBypass"];
+            [NSUserDefaults.standardUserDefaults synchronize];
+            MirStarACBypassSetEnabled(ACBypassEnabled);
+        }
+        {
+            const bool acActive = MirStarACBypassIsActive();
+            const bool acOn = MirStarACBypassIsEnabled();
+            char acLine[96];
+            if (!acOn)
+                snprintf(acLine, sizeof(acLine), "bypass off");
+            else if (acActive)
+                snprintf(acLine, sizeof(acLine), "ACTIVE %d/%d  hits %u",
+                         MirStarACBypassHookedCount(), MirStarACBypassTotalCount(),
+                         MirStarACBypassBlockedCount());
+            else
+                snprintf(acLine, sizeof(acLine), "WAIT %d/%d (waiting for match)",
+                         MirStarACBypassHookedCount(), MirStarACBypassTotalCount());
+            icon(c, Shield, 289.f, 561.f, 15.f, acActive ? Red : Muted);
+            c.text(311.f, 559.f, acLine, 14.f, acActive ? White : Muted, 252.f);
+        }
         
         if (WideView) {
             float view = (float)WideValue;
@@ -2240,6 +2264,28 @@ namespace CyberMenu {
                 configManager::putBoolean(config, "MEMORY", "SUPERRUN", chaynhanhv2);
             if (MenuLocale::sliderFloat("Spin speed", &tocdoquay, 0.f, 30.f, "%.1f"))
                 configManager::putFloat(config, "MEMORY", "SPINSPEED", tocdoquay);
+            ImGui::Separator();
+            ImGui::TextUnformatted("ANTI-BAN SDK (what to block)");
+            uint32_t acMask = MirStarACBypassGetMask();
+            bool acMaskChanged = false;
+            for (int cat = 0; cat < 10; ++cat) {
+                bool on = (acMask >> cat) & 1u;
+                const char* catName = MirStarACBypassCategoryName(cat);
+                if (!catName) continue;
+                if (ImGui::Checkbox(catName, &on)) {
+                    if (on) acMask |= (1u << cat);
+                    else acMask &= ~(1u << cat);
+                    acMaskChanged = true;
+                }
+            }
+            if (acMaskChanged) {
+                MirStarACBypassSetMask(acMask);
+                [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)acMask
+                                                        forKey:@"MirStarACBypassMask"];
+                [NSUserDefaults.standardUserDefaults synchronize];
+            }
+            ImGui::Text("%d/%d hooked | blocked %u", MirStarACBypassHookedCount(),
+                        MirStarACBypassTotalCount(), MirStarACBypassBlockedCount());
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar();
@@ -2473,6 +2519,19 @@ void RenderMenu() {
                 MirStarLuaSkinsSyncSettings();
         }
     }
+
+    static bool acBypassStateLoaded = false;
+    if (!acBypassStateLoaded) {
+        acBypassStateLoaded = true;
+        NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+        NSNumber* storedMask = [defaults objectForKey:@"MirStarACBypassMask"];
+        if (storedMask)
+            MirStarACBypassSetMask((uint32_t)storedMask.unsignedIntValue);
+        NSNumber* storedAC = [defaults objectForKey:@"MirStarACBypass"];
+        const bool acWanted = storedAC ? storedAC.boolValue : false;
+        MirStarACBypassSetEnabled(acWanted);
+    }
+    MirStarACBypassTick();
 
     MenuLocale::beginFrame();
     CGFloat x =
