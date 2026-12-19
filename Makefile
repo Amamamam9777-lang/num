@@ -7,18 +7,24 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = HMOOD_FUCK_MAX
 
-# Добавляем файлы из HOST/ в список исходников
+# Файлы твика
 $(TWEAK_NAME)_FILES = \
     $(wildcard HMOOD/*.mm) $(wildcard HMOOD/*.m) $(wildcard HMOOD/*.cpp) $(wildcard HMOOD/*.xm) \
     $(wildcard HMOOD/ESP/*.mm) $(wildcard HMOOD/ESP/*.m) $(wildcard HMOOD/ESP/*.cpp) \
     $(wildcard HMOOD/ESP/imgui/*.mm) $(wildcard HMOOD/ESP/imgui/*.m) $(wildcard HMOOD/ESP/imgui/*.cpp) \
     $(wildcard HMOOD/SDK/*.cpp) $(wildcard HMOOD/SDK/*.mm) $(wildcard HMOOD/SDK/*.m) \
+    $(wildcard HOST/*.m) $(wildcard HOST/*.mm) $(wildcard HOST/*.h)
 
-$(TWEAK_NAME)_CFLAGS = -fobjc-arc -Wno-error -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-value -Wno-module-import-in-extern-c -Wno-unicode-whitespace
+# Файлы байпаса (из Makefilebypass) — компилируются в составе твика
+$(TWEAK_NAME)_FILES += \
+    AnogsNativeBypass.mm \
+    fishhook_lite.c
+
+$(TWEAK_NAME)_CFLAGS = -fobjc-arc -O2 -Wno-error -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-value -Wno-unused-function -Wno-module-import-in-extern-c -Wno-unicode-whitespace
 $(TWEAK_NAME)_CCFLAGS = -std=c++20 -fno-rtti -fno-exceptions -DNDEBUG -fms-extensions -Wno-error -Wno-macro-redefined -Wno-unicode-whitespace \
-    -IHMOOD -IHMOOD/ESP -IHMOOD/SDK -IHMOOD/ESP/imgui -IHOST
+    -I. -IHMOOD -IHMOOD/ESP -IHMOOD/SDK -IHMOOD/ESP/imgui -IHOST
 $(TWEAK_NAME)_CXXFLAGS = -std=c++20 -fno-rtti -fno-exceptions -DNDEBUG -fms-extensions -Wno-error -Wno-macro-redefined -Wno-unicode-whitespace \
-    -IHMOOD -IHMOOD/ESP -IHMOOD/SDK -IHMOOD/ESP/imgui -IHOST
+    -I. -IHMOOD -IHMOOD/ESP -IHMOOD/SDK -IHMOOD/ESP/imgui -IHOST
 
 $(TWEAK_NAME)_FRAMEWORKS = UIKit Foundation Security QuartzCore CoreGraphics CoreText AVFoundation Accelerate GLKit SystemConfiguration GameController Metal MetalKit
 $(TWEAK_NAME)_PRIVATE_FRAMEWORKS = IOKit
