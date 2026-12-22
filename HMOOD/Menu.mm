@@ -31,6 +31,7 @@
 #import <sys/sysctl.h>
 #import "MirStarLuaSkins.h"
 #import "MirStarACBypass.h"
+#import "HMOODAppStoreSpoof.h"
 #import <sys/stat.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -2191,7 +2192,7 @@ namespace CyberMenu {
             }
          
        if (toggle(c, "LuaSkins RISKBAN", "##memory_luaskins", &LuaSkinsEnabled,
-                   287.f, 480.f, 315.f, Wand)) {
+                   287.f, 424.f, 315.f, Wand)) {
             [NSUserDefaults.standardUserDefaults setBool:LuaSkinsEnabled forKey:@"HMOODLuaSkins"];
             [NSUserDefaults.standardUserDefaults synchronize];
             MirStarLuaSkinsOnEnabledChanged();
@@ -2201,7 +2202,7 @@ namespace CyberMenu {
         }
 
         if (toggle(c, "Anti-Ban SDK", "##memory_acbypass", &ACBypassEnabled,
-                   287.f, 517.f, 315.f, Shield)) {
+                   287.f, 461.f, 315.f, Shield)) {
             [NSUserDefaults.standardUserDefaults setBool:ACBypassEnabled forKey:@"MirStarACBypass"];
             [NSUserDefaults.standardUserDefaults synchronize];
             MirStarACBypassSetEnabled(ACBypassEnabled);
@@ -2219,16 +2220,21 @@ namespace CyberMenu {
             else
                 snprintf(acLine, sizeof(acLine), "WAIT %d/%d (waiting for match)",
                          MirStarACBypassHookedCount(), MirStarACBypassTotalCount());
-            icon(c, Shield, 289.f, 561.f, 15.f, acActive ? Red : Muted);
-            c.text(311.f, 559.f, acLine, 14.f, acActive ? White : Muted, 252.f);
+            icon(c, Shield, 289.f, 505.f, 15.f, acActive ? Red : Muted);
+            c.text(311.f, 503.f, acLine, 14.f, acActive ? White : Muted, 252.f);
         }
-        
-        if (WideView) {
-            float view = (float)WideValue;
-            const bool committed = slider(c, "##ipad_view_inline", "Wide", &view, 80.f, 160.f,
-                                           287, 430, 315, Phone);
-            WideValue = ImClamp((int)std::lround(view), 80, 160);
-            if (committed) configManager::putInteger(config, "SETTINGS", "TPP", WideValue);
+
+        if (toggle(c, "AppStore Spoof", "##memory_storespoof", &AppStoreSpoofEnabled,
+                   287.f, 518.f, 315.f, Check)) {
+            [NSUserDefaults.standardUserDefaults setBool:AppStoreSpoofEnabled forKey:@"HMOODStoreSpoof"];
+            [NSUserDefaults.standardUserDefaults synchronize];
+            HMOODStoreSpoofSetEnabled(AppStoreSpoofEnabled);
+            configManager::putBoolean(config, "MEMORY", "STORESPOOF", AppStoreSpoofEnabled);
+        }
+        {
+            const bool storeActive = HMOODStoreSpoofIsActive();
+            icon(c, Check, 289.f, 560.f, 15.f, storeActive ? Green : Muted);
+            c.text(311.f, 558.f, HMOODStoreSpoofStatusLine(), 14.f, storeActive ? White : Muted, 252.f);
         }
         float rightY = 430.f;
         if (IsCrossHair) {
@@ -2286,6 +2292,43 @@ namespace CyberMenu {
             }
             ImGui::Text("%d/%d hooked | blocked %u", MirStarACBypassHookedCount(),
                         MirStarACBypassTotalCount(), MirStarACBypassBlockedCount());
+            ImGui::Separator();
+            ImGui::TextUnformatted("APP STORE SPOOF");
+            bool storeOn = AppStoreSpoofEnabled;
+            if (ImGui::Checkbox("Enable App Store / receipt spoof", &storeOn)) {
+                AppStoreSpoofEnabled = storeOn;
+                [NSUserDefaults.standardUserDefaults setBool:AppStoreSpoofEnabled
+                                                      forKey:@"HMOODStoreSpoof"];
+                [NSUserDefaults.standardUserDefaults synchronize];
+                HMOODStoreSpoofSetEnabled(AppStoreSpoofEnabled);
+                configManager::putBoolean(config, "MEMORY", "STORESPOOF", AppStoreSpoofEnabled);
+            }
+            if (AppStoreSpoofEnabled) {
+                const bool hasStoreTeam = HMOODStoreSpoofTargetTeam()[0] != '\0';
+                ImGui::Text("hooks        %d/%d", HMOODStoreSpoofHookedCount(),
+                            HMOODStoreSpoofTotalHooks());
+                ImGui::Text("bundle id    %s", HMOODStoreSpoofBundleOK() ? "OK" : "FAIL");
+                ImGui::Text("info keys    %s", HMOODStoreSpoofInfoOK() ? "OK" : "FAIL");
+                if (hasStoreTeam)
+                    ImGui::Text("entitlement  %s", HMOODStoreSpoofEntitlementOK() ? "OK" : "FAIL");
+                else
+                    ImGui::TextUnformatted("entitlement  n/a (no team id)");
+                ImGui::Text("cert summary %s", HMOODStoreSpoofCertOK() ? "OK" : "FAIL");
+                ImGui::Text("receipt      %s", HMOODStoreSpoofReceiptOK() ? "OK" : "FAIL");
+                ImGui::Text("cryptid      %s", HMOODStoreSpoofCryptidOK() ? "OK" : "FAIL");
+                ImGui::Text("target       %s", HMOODStoreSpoofTargetBundle());
+                ImGui::Text("team         %s", hasStoreTeam ? HMOODStoreSpoofTargetTeam()
+                                                            : "(app default)");
+            } else {
+                ImGui::TextUnformatted("off");
+            }
+            if (WideView) {
+                float view = (float)WideValue;
+                MenuLocale::sliderFloat("Wide view", &view, 80.f, 160.f, "%.0f");
+                WideValue = ImClamp((int)std::lround(view), 80, 160);
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    configManager::putInteger(config, "SETTINGS", "TPP", WideValue);
+            }
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar();
@@ -2532,6 +2575,15 @@ void RenderMenu() {
         MirStarACBypassSetEnabled(acWanted);
     }
     MirStarACBypassTick();
+
+    static bool storeSpoofStateLoaded = false;
+    if (!storeSpoofStateLoaded) {
+        storeSpoofStateLoaded = true;
+        NSNumber* storedSpoof = [NSUserDefaults.standardUserDefaults objectForKey:@"HMOODStoreSpoof"];
+        AppStoreSpoofEnabled = storedSpoof ? storedSpoof.boolValue : false;
+        HMOODStoreSpoofSetEnabled(AppStoreSpoofEnabled);
+    }
+    HMOODStoreSpoofTick();
 
     MenuLocale::beginFrame();
     CGFloat x =
